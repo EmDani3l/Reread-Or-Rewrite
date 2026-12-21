@@ -1,166 +1,248 @@
-**Purpose of the application**
+# Reread or Rewrite
 
-The application allows users to compare multiple passages of text to explore differences in word usage and writing style.
+**Application requirements and development plan · Version 1**
 
-Users can optionally label passages according to how they were produced, allowing them to compare examples of human writing, AI writing, and mixed writing. These labels are supplied by the user; the application does not determine whether a passage was written by AI.
+Reread or Rewrite helps users compare the wording and writing style of two or more passages. A user can see how a revision changed sentence length, which phrases carried over, and where particular writing habits appear in the original text.
 
-**1\. Entering passages**
+A **run** is one completed comparison, including the original passages and the results calculated at that time. A **draft** is an editable set of inputs that has yet to be compared.
 
-* Users can enter multiple passages into separate text boxes.  
-* Users can add or remove text boxes, with at least two passages required for a comparison.  
-* Users can give each passage a name, such as “Original draft” or “Revised version”.  
-* Users can optionally assign each passage a category, such as:  
-  * AI generated  
-  * Human written  
-  * AI generated and paraphrased by a human  
-  * Human written and edited using AI  
-  * Mixed human and AI writing  
-  * Other / Unspecified  
-* Users can optionally add a note describing how a passage was produced.
+Users can record how each passage was written. The application never infers authorship or AI use. Changing a name, category or note must leave every analysis result unchanged.
 
-**2\. Comparing passages**
+[User flow](#1-user-flow) · [Screens](#2-screens-and-actions) · [Analysis](#3-text-analysis) · [Architecture](#4-technical-design) · [Storage](#5-saved-data) · [Build order](#6-development-sequence) · [Acceptance checks](#7-acceptance-checks) · [Open decisions](#8-open-decisions-and-later-work)
 
-* Users can press a **Compare** button to analyse the entered passages.  
-* The application provides multiple measures that describe differences in wording and writing style.  
-* Possible measures include the following. The exact selection and calculation methods will be decided later.
-
-| Area | Possible measures |
-| ----- | ----- |
-| Text length | Word count, sentence count, paragraph count |
-| Sentence structure | Average sentence length and variation in sentence length |
-| Vocabulary | Vocabulary variety, average word length, frequently used words |
-| Repetition | Repeated words and phrases within each passage |
-| Wording overlap | Words and phrases shared between passages |
-| Writing habits | Punctuation usage and use of selected types of words, such as pronouns or connecting words |
-
-* The method for comparing more than two passages will be decided later, such as comparing every pair or comparing passages against a selected reference.
-
-**3\. Viewing results**
-
-* Users can view the measurements for each passage alongside one another.  
-* Results clearly identify passages using their names and optional categories.  
-* Each metric includes a short explanation of what it measures and how to interpret it.  
-* Where appropriate, results show shared words, distinctive words, or repeated phrases to make the differences easier to understand.  
-* The exact layout and use of tables, charts, and text highlighting will be decided during interface sketching.
-
-**4\. Comparison history**
-
-* Users can view a list of their previous comparison runs.  
-* Each run records the date and time, input passages, passage names, optional labels and notes, and analysis results.  
-* Users can open a previous run to review its inputs and results.  
-* The history interface can take inspiration from the list of pipeline executions in SageMaker.
-
-**5\. User accounts**
-
-* Users can register, log in, and log out.  
-* Each user can access their own comparison history.  
-* The initial version will support username and password login.  
-* Google sign-in may be added later.
-
-**Suggested development order**
-
-1. Build text entry and comparison for two passages using a small initial set of metrics.  
-2. Build the results view with explanations of those metrics.  
-3. Support additional passages, passage names, optional categories, and notes.  
-4. Save comparison runs and build the history view.  
-5. Add accounts and associate saved runs with their owners.  
-6. Refine the interface and expand the available analysis.
-
-**Decisions to make next**
-
-* Which metrics belong in the first version?  
-* How should comparisons involving three or more passages work?  
-* What passage lengths and languages will initially be supported?  
-* How should the results be presented so users can understand the differences?  
-* Should users be able to name, delete, or rerun saved comparisons?
-
-
-
-
-
-# New changes decided
-
-## User flow
+## 1. User flow
 
 ```mermaid
 flowchart TD
     L["Login page"] -->|Sign up| S["Create account"]
     S -->|Account created| L
-    L -->|Successful login| H["Home page"]
+    L -->|Log in| H["Home"]
     H -->|New comparison| P["Enter passages"]
-    P -->|Compare| C["Analyse passages"]
+    P -->|Compare| C["Analyse text"]
     C -->|Success| A["Save run"]
-    A --> R["Results page"]
+    A --> R["Results"]
     H -->|Runs| B["Completed runs"]
-    B -->|View saved run| R
+    B -->|View run| R
     R -.->|New run| H
     R -.->|Duplicate run| H
 ```
 
-The solid arrows show how users reach Results. The dotted arrows show how they can start another comparison. **New run** opens Home with two empty passages. **Duplicate run** opens Home with an editable copy of the selected run’s inputs.
+The solid arrows show the two ways to reach Results. The dotted arrows return the user to Home. **New run** opens a blank form. **Duplicate run** opens an editable copy.
 
-## Additional functional requirements
+For example, a student compares an original essay with a revised draft. Later, they reopen the run, duplicate it and add a third revision. After they select **Compare**, the history contains the original two-passage run and a second run with all three passages.
 
-### 1. Login and sign-up
+## 2. Screens and actions
 
-- The landing page provides username and password fields, a **Show/Hide password** control, a **Log in** button and a **Sign up** link.
-- New users return to the login page after creating an account. Successful login opens Home. If login fails, the page displays an error and lets the user try again.
-- Home displays the user’s name and provides access to **Runs**, **Settings** and **Log out**. Logging out returns the user to the login page.
-- During development, use two or three test accounts to verify that each user can access only their own runs.
+### 2.1 Login and sign-up
 
-### 2. Home page and passage entry
+- The landing page provides username and password fields, a **Show/Hide password** control, **Log in** and a **Sign up** link.
+- Registration accepts a username, password and password confirmation. Explain any validation errors and return the user to Login after successful registration.
+- Successful login opens Home. Failed login leaves the user on the form with an error and a way to try again.
+- Show the signed-in username and provide navigation to **Home**, **Runs**, **Settings** and **Log out**. Logging out ends the session and returns the user to Login.
 
-- Start with two text boxes. Users can change the number of passages, with a minimum of two. Keep existing entries when adding boxes. Ask for confirmation before removing a box that contains user input.
-- Give each passage an optional name, category and note. Use **Text 1**, **Text 2** and so on for unnamed passages. Default the category to **Unspecified**.
-- Categories describe how users say each passage was produced. They have no effect on scores. The application does not infer authorship or AI use.
-- Display a live word count for each passage and let users optionally name the entire run.
-- Provide a **Clear** action to reset the form. Ask before discarding entered text.
-- When the user selects **Compare**, check that each selected box contains text. If a box is empty or contains only spaces, identify it and preserve the other inputs.
-- On larger screens, use two columns for two or four passages and three columns for three, five or six passages. Wrap additional passages onto a new row and stack the boxes on narrow screens.
+### 2.2 Home and passage entry
 
-### 3. Results page
-
-Show passage names and user-supplied categories above the corresponding columns. Explain what each metric measures, what its units are and how to interpret the result.
-
-#### A. General statistics and word use
-
-- Show word, character, sentence and paragraph counts, average word length, average sentence length in words and variation in sentence length.
-- Show the number of distinct words and distinct adjectives in each passage. List frequently used words and their counts.
-- Identify words shared by the selected passages and words found in only one passage. Keep these lists separate from the most frequent words within each passage.
-
-#### B. Punctuation and relative frequency
-
-- Count full stops, commas, colons, semicolons, question marks, slashes, em dashes and parentheses separately.
-- For occurrences of words, phrases, sentence patterns and punctuation, let users switch between raw counts, occurrences per 25 words and occurrences per 10 words. Use the same unit across all passages.
-- Calculate the relative frequency as `occurrences ÷ total words in the passage × selected unit`. Show the raw count and passage length alongside the rate so users can judge how much text it represents.
-- Keep totals, distinct word counts, averages and similarity scores in their original units.
-
-For example, a passage with 4 commas in 50 words and one with 8 commas in 100 words both use 2 commas per 25 words. Changing the unit changes the scale of the result. A single extra comma can still have a large effect in a short passage.
-
-#### C. Phrases and sentence patterns
-
-- Count predefined phrases such as “rather than” and sentence patterns such as “It’s not X, it’s Y”, where X and Y can vary.
-- Automatically identify repeated sequences of words within each passage and show which sequences also appear in other passages.
-- Use one row per phrase or pattern and one column per passage. Show zero where a pattern is absent.
-- Let users select a count to highlight matching occurrences in the original passage.
-
-#### D. Similarity between passages
-
-Compare every distinct pair of passages. For two passages, show one score per metric. For three or more, show a labelled comparison matrix for each metric so users can see which pairs are most alike.
-
-| Proposed initial metric | What it compares |
+| Control | Behaviour |
 | --- | --- |
-| Vocabulary overlap | The proportion of distinct words shared by both passages out of all distinct words in either passage |
-| Word frequency similarity | How closely the two passages follow the same pattern of relative word use |
-| Phrase overlap | How many distinct word sequences the passages share relative to all distinct sequences in either passage |
+| Run name | Optional. Use the creation date and time if left blank. |
+| Number of passages | Start at two. Allow users to add or remove passages, keeping at least two. Preserve existing inputs and confirm before discarding a populated box. |
+| Passage name | Optional. Use **Text 1**, **Text 2** and so on when blank. Keep the passage order visible even when names are identical. |
+| Category | Optional. Default to **Unspecified**. Allow the same category on multiple passages. |
+| Note | Optional free text describing the passage or how it was produced. |
+| Passage text | Provide a separate text box and live word count for every passage. Preserve original spelling, punctuation and line breaks. |
+| Clear | Confirm before discarding entered content, then reset to two empty boxes. |
+| Compare | Validate all selected passages together, run the analysis and save the completed comparison. |
 
-Display each score separately with an explanation of what a higher value means. Show **N/A** with a reason when there is too little text to calculate a metric. Sentence length distributions, punctuation habits and grammatical patterns are candidates for additional similarity scores. Exact formulas and phrase lengths remain open for review.
+**Category choices** include Unspecified, Human written, AI generated, AI generated and paraphrased by a human, Human written and edited using AI, Mixed human and AI writing, and Other.
 
-### 4. Completed runs and history
+On wide screens, use two columns for two or four passages and three columns for three, five or six. Wrap additional passages into further rows. Stack the boxes on narrow screens. The layout examples leave the maximum passage count open.
 
-- Save each successful comparison automatically with its run name, date and time, passage count, original passages, passage names, categories, notes and results. Use the date and time as a fallback name.
-- List the signed-in user’s runs with the run name, date and time, passage count, status and available actions. Support searching by name and sorting by date.
-- Let users view, rename, duplicate or delete a saved run. Opening a run displays its saved inputs and results without repeating the analysis or adding another history entry.
-- Make **New run** and **Duplicate run** available on Results. Also allow duplication directly from Completed Runs.
-- Duplicating a run copies its passage count, texts, names, categories and notes into Home. Users can edit these inputs and give the copy a new run name. The original run stays unchanged.
-- A duplicate becomes a separate history entry only after the user selects **Compare** and the analysis succeeds. Leaving the draft creates no entry.
+**Validation and recovery**
+
+- Flag each empty or whitespace-only box beside its input. Validate again on the server, preserve entered content and let the user correct the form.
+- Indicate that a comparison is in progress and prevent repeated submissions while it runs.
+- If analysis or saving fails, explain that the run was not saved, keep the inputs available for retry and leave no partial history entry.
+- If only one metric cannot be calculated, show **N/A** with a reason and save the other results.
+
+### 2.3 Results
+
+- Show the run name, date and time. Display passages in input order with names and optional categories above their columns. Let users review the original texts and notes.
+- Group results into general statistics, word use and punctuation, phrases and sentence patterns, and pairwise similarity. Explain each metric, its unit and how to interpret high or low values.
+- Keep row headings and passage names identifiable when a wide table scrolls. Provide text or numbers for any differences also shown through colour.
+- Let users change frequency units and inspect matching text without creating a run. Offer **New run**, **Duplicate run** and **Completed runs**.
+
+### 2.4 Completed runs
+
+List only the signed-in user’s runs. Show the run name, date and time, passage count, status and available actions. Start with the newest run, allow sorting in either date order and support searching by run name. For an empty history, provide a link to start a comparison.
+
+| Action | Effect on saved data |
+| --- | --- |
+| View | Open the stored passages and results. Refreshing or revisiting the page must never repeat the analysis or add a history entry. |
+| Rename | Change the run title while preserving its inputs, results and creation time. |
+| Duplicate | Copy the passage count, order, texts, names, categories and notes into Home. Allow a new run name and edits. Save a separate run only after a successful comparison. |
+| Delete | Ask for confirmation, then remove the selected run, its passages and its results. Keep any independent copies. |
+
+Users can duplicate from either Results or Completed Runs. Leaving a duplicated draft without comparing it has no effect on history.
+
+### 2.5 Settings
+
+**Proposed first setting.** Let users choose their default frequency display for future visits. Start with raw counts. A temporary change on Results applies to that view and leaves the saved analysis unchanged.
+
+## 3. Text analysis
+
+The engine first analyses each passage separately. It then compares every distinct pair using the same counting rules. Preserve the original text and the positions of matches so users can inspect the evidence behind a count.
+
+### 3.1 Passage measurements
+
+| Area | What the user sees |
+| --- | --- |
+| Length | Word, character, sentence and paragraph counts, plus average word length in characters. |
+| Sentence structure | Average sentence length in words and the variation in sentence length. Use standard deviation as the proposed measure of variation. |
+| Vocabulary | Distinct words, distinct adjectives, and frequently used words with counts. |
+| Word choice | Words shared by all passages, words found in only one passage, and counts in each passage for words shared by a subset. |
+| Writing habits | Frequencies of selected word groups such as pronouns and connecting words. |
+| Punctuation | Separate counts for full stops, commas, colons, semicolons, question marks, slashes, em dashes and parentheses. |
+
+### 3.2 Raw counts and relative frequencies
+
+Users can switch between **raw counts**, **per 10 words** and **per 25 words**. Apply the same unit to all passages for word, phrase, pattern and punctuation occurrences.
+
+`Rate = occurrence count ÷ word count × selected unit`
+
+| Passage | Words | Commas | Per 10 words | Per 25 words |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 50 | 4 | 0.8 | 2 |
+| Revision | 100 | 8 | 0.8 | 2 |
+
+The revision has twice as many commas but uses them at the same rate. Keep the underlying counts and word totals visible, especially for short passages. Show **N/A** for a rate with a zero denominator. Keep totals, distinct counts, averages and similarity scores in their own units.
+
+### 3.3 Phrases and sentence patterns
+
+- **Predefined matches** count phrases such as “rather than” and patterns such as “It’s not X, it’s Y”, where the words in X and Y vary.
+- **Automatic discovery** finds repeated sequences of consecutive words within a passage and identifies sequences shared across passages, including those that occur only once in each.
+- Give each phrase or pattern one row, with a count for every passage. Show zero for an absent match. Selecting a positive count highlights the matching occurrences in the original passage.
+
+### 3.4 Similarity between passages
+
+For two passages, display one score per metric. For three or more, show a labelled matrix for each metric. Calculate each pair once and mirror its score across the diagonal. With three passages A, B and C, the pairs are A–B, A–C and B–C.
+
+| Proposed metric | Calculation | What a higher score means |
+| --- | --- | --- |
+| Vocabulary overlap | Jaccard similarity of the sets of distinct words. Divide the number shared by the number present in either passage. | More of the vocabulary is shared. |
+| Word frequency similarity | Cosine similarity of word count vectors aligned to the same vocabulary. Include a zero for a word absent from one passage. | The passages use words in more similar proportions. |
+| Phrase overlap | Jaccard similarity of distinct sequences of the same length, using the same sequence rules in both passages. | More exact word sequences are shared. |
+
+Display each score separately as a percentage. If a passage lacks the words or eligible phrases required by a metric, show **N/A** and explain why. Reserve **0%** for a valid comparison with no overlap. The scores describe wording and usage. They do not establish shared meaning, quality or authorship.
+
+**Worked example.** “Cats chase mice” and “Cats chase birds” share two distinct words out of four, giving **50% vocabulary overlap**. If comparing two-word phrases, they share “cats chase” out of three distinct phrases, giving **33.3% phrase overlap**.
+
+## 4. Technical design
+
+Build one Django application with a separate Python analysis package. The package should accept plain text and return structured results so it can be tested from the terminal before the pages or database are ready.
+
+### 4.1 Proposed tools
+
+| Component | Tools | Responsibility |
+| --- | --- | --- |
+| Development | VS Code, Git, GitHub, Python virtual environment and pip | Edit code, track changes and isolate project dependencies. |
+| Frontend | HTML, CSS, JavaScript and Django Templates | Render forms and tables, manage passage boxes, update live counts, change units and highlight matches. |
+| Backend | Python and Django 5.2 LTS | Handle routes, forms, validation, sessions, ownership checks, analysis calls and page rendering. |
+| Text processing | spaCy with the English `en_core_web_sm` pipeline | Split text into tokens and sentences, identify parts of speech and locate patterns. |
+| Counts and statistics | Python `collections.Counter`, `statistics`, `re`, sets and `itertools` | Count occurrences, measure sentence lengths, match patterns and enumerate passage pairs. |
+| Similarity | Python sets and scikit-learn | Calculate Jaccard overlap and cosine similarity. |
+| Persistence | Django ORM and SQLite locally | Store accounts, runs, passages and result data across restarts. Consider PostgreSQL for a shared deployment. |
+| Testing | pytest and pytest-django | Verify analysis functions, page behaviour, database operations and account isolation. |
+
+### 4.2 From submission to saved results
+
+1. **Submit.** The browser sends the ordered passages and their metadata to Django. Django checks the session and validates the form.
+2. **Analyse.** Django passes only the ordered texts to `analysis.pipeline.compare(passages)`. The engine prepares each passage once, computes its measurements and then calculates the pairwise scores.
+3. **Return.** The engine returns per-passage measurements, match positions, pairwise results and reasons for unavailable metrics. Use passage positions as references so repeated names cannot overwrite results.
+4. **Save.** Django assigns the signed-in owner, adds the analysis version and saves the run, passages and results in one database transaction.
+5. **Display.** Redirect to the saved run’s Results page. Django loads the run for its owner and renders the tables. Refreshing the page repeats only this read.
+6. **Reopen.** Selecting a historical run uses the same Results page and stored data. A newly duplicated comparison uses the current analysis version.
+
+### 4.3 Proposed repository layout
+
+| Path | Responsibility |
+| --- | --- |
+| `config/` and `manage.py` | Django configuration, project routing and management commands. |
+| `accounts/` | Registration, login, logout and account preferences. |
+| `comparisons/` | Forms, views, routes, run and passage models, and database migrations. |
+| `analysis/preprocessing.py` | Shared word and sentence rules, normalised text and positions in the original. |
+| `analysis/statistics_metrics.py`, `vocabulary.py`, `punctuation.py` | Passage measurements and frequencies. |
+| `analysis/phrases.py`, `grammar.py`, `similarity.py` | Phrase discovery, grammatical features and pairwise scores. |
+| `analysis/pipeline.py` | Coordinate the analysis and return one structured result. |
+| `templates/` and `static/` | Shared layout, page templates, styles and browser scripts. |
+| `tests/` | Analysis tests, Django integration tests and example passages. |
+| `requirements.md` and `docs/metrics.md` | Product requirements and detailed metric definitions with examples. |
+| `README.md`, `requirements.txt` and `.gitignore` | Setup instructions, Python dependencies and exclusions for local files. |
+
+## 5. Saved data
+
+One user can own many runs. Each successful run contains at least two ordered passages and one saved set of results.
+
+| Record | Stored information |
+| --- | --- |
+| User | Django account ID, username and Django-managed password hash. Link preferences to the account if implemented. |
+| Run | Run ID, owner, name, creation timestamp, status, passage count, analysis version and structured results in a Django `JSONField`. |
+| Passage | Passage ID, parent run, position, name, category, note and original text. Each position is unique within a run. |
+
+- Store raw measurements and match positions with the results. Derive display rates from the saved counts so switching units never requires reprocessing.
+- Record the analysis version whenever rules, model versions or formulas change. Keep earlier runs readable with their original scores.
+- Restrict every list, view, rename, duplicate and delete request to the signed-in owner, including requests made directly by URL.
+- Use Django authentication and form protections. Treat pasted passages as plain text, including when highlighting matches. Keep the local database, secrets, virtual environment and private test passages out of Git.
+
+## 6. Development sequence
+
+Work through the phases in order. Each checkpoint describes a working result that can be demonstrated before moving on. Add tests alongside the functions they cover.
+
+| Phase | Work | Checkpoint |
+| --- | --- | --- |
+| 1. Set up the environment | Open the existing repository in VS Code. Create a virtual environment, record dependencies, install the English model and configure Git exclusions. | A fresh environment can run Python, load the model and start the test runner using the README. |
+| 2. Create the project | Create the Django project, accounts and comparisons apps, analysis package and test folders. Apply initial migrations. | Django’s system check passes and the local development server starts. |
+| 3. Define text processing | Record the counting rules in `docs/metrics.md`. Implement tokenisation, sentence and paragraph boundaries, word normalisation and match positions. | Example passages containing contractions, punctuation and line breaks produce expected words and sentences. |
+| 4. Calculate basic statistics | Implement length, vocabulary, repetition, punctuation and relative frequency calculations. | The comma example in section 3.2 passes, including conversion between both units. |
+| 5. Analyse language and phrases | Add adjective counts, selected word groups, predefined patterns and repeated word sequences. | Matching positions point to the correct parts of the original text, including repeated matches. |
+| 6. Compare passages | Implement all three similarity metrics, distinct pair generation and unavailable results. | Hand-calculated examples agree with the scores. Three passages produce exactly three unique pairs. |
+| 7. Assemble the pipeline | Combine the analysis functions behind one Python entry point. Define the result format and analysis version. | A terminal call with two or more texts returns a complete result without a browser or database. |
+| 8. Build the screens | Create Home and Results with sample data. Add responsive passage entry, optional metadata, live counts, validation and clear controls. | A user can move from two to four passages without losing input and inspect a sample comparison. |
+| 9. Connect the engine | Submit the form to Django, call the pipeline and render real results. Add rate switching, explanations and match highlighting. | The same inputs produce the same numbers in the browser and terminal. Invalid inputs remain editable. |
+| 10. Save and retrieve runs | Add Run and Passage models, migrations and a history list. Use a local test account as the owner while building the pages. | A completed run survives a server restart. Reopening it leaves the history count unchanged. |
+| 11. Complete account access | Build sign-up, login and logout. Connect each operation to the signed-in account and test with two or three users. | A second account cannot access the first account’s data through the UI or a direct request. |
+| 12. Finish run management | Add search, date sorting, rename, delete, new run, duplicate and the agreed settings. | Editing a duplicate leaves the source intact. A successful comparison adds one new entry. |
+| 13. Verify the local release | Run the acceptance checks below, refine the layout, test keyboard navigation and document setup and usage. | A fresh checkout can reproduce the complete workflow using the README. |
+| 14. Optional deployment | Select a host and persistent database, configure production settings and backups, and migrate any data that should be retained. | A deployed test account can save and reopen a run after a restart. Verify a backup can be restored. |
+
+**Milestones.** Phase 7 delivers a standalone analysis engine. Phase 9 delivers a working browser comparison. Phase 13 completes the local application with private saved history. Deployment is a separate decision.
+
+## 7. Acceptance checks
+
+Use these scenarios to verify the first local release.
+
+- [ ] **First visit.** Create an account, log in, see an empty history and open Home with two empty passages.
+- [ ] **Editing.** Add a third passage, cancel its removal and confirm that all text and metadata remain. Submit a blank box and verify that only the invalid box is flagged.
+- [ ] **Label independence.** Compare the same passages with different categories, names and notes. All measurements and similarity scores stay the same.
+- [ ] **Frequencies.** Switch between raw counts, per 10 and per 25 words. Check the values in section 3.2 and confirm the run count stays unchanged.
+- [ ] **Phrase inspection.** Select a repeated phrase and verify that the highlighted occurrences match its count in each passage.
+- [ ] **Similarity.** Verify the worked example, identical texts, disjoint vocabulary, insufficient text and a three-passage matrix. Swapping the passage order preserves each pair’s score.
+- [ ] **Recovery.** Simulate a failed save. The user can retry with their inputs intact and no incomplete run appears.
+- [ ] **Persistence.** Restart the server, log in, search for a run and reopen it. Check that the saved results remain unchanged after an analysis version update.
+- [ ] **Duplication.** Abandon one duplicate, then edit and compare another. Only the completed copy appears as a new run. Renaming or deleting it leaves the original intact.
+- [ ] **Privacy.** Use a second account to try viewing, renaming, duplicating and deleting another user’s run. Each attempt fails without exposing the passages. Log out and verify that private pages require login.
+- [ ] **Usability.** Complete a comparison by keyboard and on a narrow screen. Read each metric alongside the correct passage name.
+
+## 8. Open decisions and later work
+
+The following defaults are proposals. Resolve them during the indicated phase and record the final rules so the UI, tests and calculations agree.
+
+| Decision | Starting proposal | Resolve by |
+| --- | --- | --- |
+| Language and counting rules | Start with English. Preserve the source, compare words case-insensitively and keep common words. Define how contractions, hyphens, numbers, whitespace and abbreviations count. | Phase 3 |
+| Sentence variation and punctuation | Use population standard deviation in words. Specify whether to count individual parenthesis marks or pairs. | Phase 4 |
+| Phrase length and pattern rules | Start with consecutive two-word and three-word sequences within a sentence. Define overlap, punctuation boundaries, matching rules and the initial pattern list. | Phase 5 |
+| Similarity definitions | Verify Jaccard and cosine on hand-worked examples. Report phrase lengths separately and define rounding and unavailable cases. | Phase 6 |
+| Size limits | Time the pipeline on short and long examples before choosing maximum passage length and number of passages. Show the limits on Home. | Phase 8 |
+| Settings | Begin with a preferred frequency unit. Decide whether additional preferences are useful. | Phase 12 |
+
+Potential later additions include Google sign-in, more languages, and separate similarity measures for sentence length distributions, punctuation habits and grammatical patterns.
