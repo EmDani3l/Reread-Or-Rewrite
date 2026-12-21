@@ -87,9 +87,9 @@ flowchart TD
     L["Login page"] -->|Sign up| S["Create account"]
     S -->|Account created| L
     L -->|Successful login| H["Home page"]
-    H -->|New comparison| P["Choose and enter passages"]
+    H -->|New comparison| P["Enter passages"]
     P -->|Compare| C["Analyse passages"]
-    C -->|Success| A["Save completed run"]
+    C -->|Success| A["Save run"]
     A --> R["Results page"]
     H -->|Runs| B["Completed runs"]
     B -->|View saved run| R
