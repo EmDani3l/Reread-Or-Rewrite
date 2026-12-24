@@ -1,0 +1,84 @@
+"""Data shared by the text analysis functions. No Django or spaCy imports."""
+
+from dataclasses import dataclass
+from typing import Literal
+
+
+@dataclass(frozen=True)
+class TextSpan:
+    """A range in the original Python string. The end position is excluded."""
+
+    start: int
+    end: int
+
+    def extract(self, text: str) -> str:
+        if not 0 <= self.start < self.end <= len(text):
+            raise ValueError("The span must cover part of the original text.")
+        return text[self.start:self.end]
+
+
+@dataclass(frozen=True)
+class WrittenWord:
+    """One written word, including words that belong to a number expression."""
+
+    span: TextSpan
+    # None excludes this word from both views and breaks an exact phrase.
+    wording: str | None
+    # A stop word may contribute no terms. A compound may contribute several.
+    content_terms: tuple[str, ...]
+    is_contraction: bool = False
+
+    def __post_init__(self) -> None:
+        if self.wording is None and self.content_terms:
+            raise ValueError("An excluded word cannot contribute content terms.")
+
+
+@dataclass(frozen=True)
+class NumberExpression:
+    """One number may cover several written words, e.g. 'forty three'."""
+
+    span: TextSpan
+    form: Literal["digits", "spelled_out"]
+
+
+@dataclass(frozen=True)
+class LinguisticToken:
+    """Grammatical information for one token from the language model."""
+
+    span: TextSpan
+    lemma: str
+    pos: str
+    tag: str
+
+
+@dataclass(frozen=True)
+class PunctuationMark:
+    """The span gives the original symbol. The role describes its use."""
+
+    span: TextSpan
+    role: str
+
+
+@dataclass(frozen=True)
+class ProcessedPassage:
+    """One passage with all sequences in source order, including repetitions."""
+
+    original_text: str
+    words: tuple[WrittenWord, ...]
+    sentences: tuple[TextSpan, ...] = ()
+    paragraphs: tuple[TextSpan, ...] = ()
+    numbers: tuple[NumberExpression, ...] = ()
+    tokens: tuple[LinguisticToken, ...] = ()
+    punctuation: tuple[PunctuationMark, ...] = ()
+
+    @property
+    def word_count(self) -> int:
+        return len(self.words)
+
+    @property
+    def wording_terms(self) -> tuple[str, ...]:
+        return tuple(word.wording for word in self.words if word.wording is not None)
+
+    @property
+    def content_terms(self) -> tuple[str, ...]:
+        return tuple(term for word in self.words for term in word.content_terms)
