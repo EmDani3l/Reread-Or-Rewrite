@@ -23,13 +23,16 @@ _TITLE = r"(?i:Dr|Mr|Mrs|Ms|Prof|Sr|Jr)\."
 MATH_EXPRESSION = r"[Oo]\([\w+*/^.−\-]+(?: +[\w+*/^.−\-]+)*\)"
 _TECH = rf"(?:[Cc](?:\+\+|#)(?!\w)|{MATH_EXPRESSION})"
 
-# Recognise the boundaries of a formatted number. Its value and category
-# belong to Phase 3.5.3. Leave identifiers such as 3D and 21st to _WORD.
-_INTEGER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
-_NUMBER = rf"(?<!\w)[+-]?[$£€¥]?{_INTEGER}(?:\.\d+)?%?(?!\w|[‐‑-][^\W\d_])"
+# Keep possible amounts together. The classifier checks their formatting.
+CURRENCY_PREFIX = r"(?:S\$|[$£€¥])"
+_NUMBER = (
+    rf"(?<!\w)[+-]?{CURRENCY_PREFIX}?"
+    r"(?:\d+(?:[.,]\d+)*|\.\d+)%?"
+    rf"(?:(?=[^\W\d_]){_WORD})?"
+    r"(?!\w|[‐‑-][^\W\d_])"
+)
 
-# Alternatives are tried left to right at each position. A keycap emoji
-# contains a digit but must never contribute a written word.
+# Alternatives are tried left to right at each position. A keycap emoji contains a digit but must never contribute a written word.
 _KEYCAP = r"[0-9]\ufe0f?\u20e3"
 _PATTERN = re.compile(
     rf"(?P<keycap>{_KEYCAP})|{_TECH}|{DOTTED_INITIALS}|{_TITLE}|{_NUMBER}|{_WORD}"
