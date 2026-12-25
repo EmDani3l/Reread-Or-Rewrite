@@ -1,4 +1,4 @@
-"""Phase 3.5.1: locate written words without changing the original text."""
+"""Locate written words without changing the original text."""
 
 import re
 from collections.abc import Iterator
@@ -12,15 +12,16 @@ _PART = r"[^\W_](?:[^\W_]|[\u0300-\u036f])*"
 
 # Only join parts when an apostrophe or hyphen has text on both sides.
 # The final three symbols are the hyphen, non-breaking hyphen and ASCII hyphen.
-_WORD = rf"#?{_PART}(?:['’‐‑-]{_PART})*"
+_WORD = rf"#?{_PART}(?:['’‘ʼ‐‑-]{_PART})*"
 
 # Match familiar abbreviations before the ordinary word rule sees the first letter.
-_INITIALS = r"(?:[A-Za-z]\.)+[A-Za-z]\.?(?!\w)"
+DOTTED_INITIALS = r"(?:[A-Za-z]\.)+[A-Za-z]\.?(?!\w)"
 _TITLE = r"(?i:Dr|Mr|Mrs|Ms|Prof|Sr|Jr)\."
 
-# Keep C++, C# and simple Big O expressions together. Avoid consuming a full
-# sentence between parentheses by restricting the contents to a small alphabet.
-_TECH = r"(?:[Cc](?:\+\+|#)(?!\w)|O\([\w+*/^.\-]+(?: +[\w+*/^.\-]+)*\))"
+# Share both patterns with normalisation so the two phases agree on boundaries.
+# Recognise simple Big O and little o expressions, including O(n log n).
+MATH_EXPRESSION = r"[Oo]\([\w+*/^.−\-]+(?: +[\w+*/^.−\-]+)*\)"
+_TECH = rf"(?:[Cc](?:\+\+|#)(?!\w)|{MATH_EXPRESSION})"
 
 # Recognise the boundaries of a formatted number. Its value and category
 # belong to Phase 3.5.3. Leave identifiers such as 3D and 21st to _WORD.
@@ -31,7 +32,7 @@ _NUMBER = rf"(?<!\w)[+-]?[$£€¥]?{_INTEGER}(?:\.\d+)?%?(?!\w|[‐‑-][^\W\d_
 # contains a digit but must never contribute a written word.
 _KEYCAP = r"[0-9]\ufe0f?\u20e3"
 _PATTERN = re.compile(
-    rf"(?P<keycap>{_KEYCAP})|{_TECH}|{_INITIALS}|{_TITLE}|{_NUMBER}|{_WORD}"
+    rf"(?P<keycap>{_KEYCAP})|{_TECH}|{DOTTED_INITIALS}|{_TITLE}|{_NUMBER}|{_WORD}"
 )
 
 
