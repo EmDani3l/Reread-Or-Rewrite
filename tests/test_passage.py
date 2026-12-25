@@ -63,3 +63,25 @@ class TestProcessedPassage(TestCase):
         )
         self.assertEqual(passage.wording_terms, ("go", "go"))
         self.assertEqual(passage.content_terms, ("go", "go"))
+
+
+class TestNumberExpression(TestCase):
+    def test_kind_defaults_to_integer_for_both_forms(self):
+        digits = NumberExpression(TextSpan(0, 2), "digits")
+        words = NumberExpression(TextSpan(0, 11), "spelled_out")
+
+        self.assertEqual(digits.kind, "integer")
+        self.assertEqual(words.kind, "integer")
+
+    def test_digit_expressions_keep_their_kind_and_original_text(self):
+        text = "3.14 25% $1,000.50"
+        numbers = (
+            NumberExpression(TextSpan(0, 4), "digits", kind="decimal"),
+            NumberExpression(TextSpan(5, 8), "digits", kind="percentage"),
+            NumberExpression(TextSpan(9, 18), "digits", kind="currency"),
+        )
+
+        self.assertEqual(
+            [(n.kind, n.span.extract(text)) for n in numbers],
+            [("decimal", "3.14"), ("percentage", "25%"), ("currency", "$1,000.50")],
+        )
