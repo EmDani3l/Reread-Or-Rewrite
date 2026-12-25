@@ -70,7 +70,7 @@ def validate_passage(
 
 
 def validate_run(
-    texts: list[str] | tuple[str, ...], limits: ValidationLimits = DEFAULT_LIMITS
+    texts: object, limits: ValidationLimits = DEFAULT_LIMITS
 ) -> ValidationResult:
     """Check the entire submission before loading or calling the language model."""
     if not isinstance(texts, (list, tuple)):
