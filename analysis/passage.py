@@ -39,6 +39,7 @@ class NumberExpression:
 
     span: TextSpan
     form: Literal["digits", "spelled_out"]
+    kind: Literal["integer", "decimal", "percentage", "currency"] = "integer"
 
 
 @dataclass(frozen=True)
