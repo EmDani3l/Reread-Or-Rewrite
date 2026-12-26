@@ -3,7 +3,7 @@
 from unittest import TestCase
 
 from analysis.passage import ProcessedPassage, SpecialNumberExpression, TextSpan
-from analysis.special_numbers import overlaps_any, spans_overlap
+from analysis.special_numbers import find_dates, overlaps_any, spans_overlap
 
 
 class TestSpecialNumberExpression(TestCase):
@@ -75,3 +75,71 @@ class TestSpanOverlap(TestCase):
         protected = (TextSpan(0, 3), TextSpan(8, 15))
         self.assertTrue(overlaps_any(TextSpan(10, 12), protected))
         self.assertFalse(overlaps_any(TextSpan(3, 8), protected))
+
+
+class TestDates(TestCase):
+    def check_date(self, text: str, style: str) -> None:
+        span = TextSpan(0, len(text))
+        expected = SpecialNumberExpression(span, "date", style, (span,))
+        self.assertEqual(find_dates(text), (expected,), text)
+
+    def test_numeric_formats(self):
+        self.check_date("25/12/2026", "numeric_day_first")
+        self.check_date("12-25-2026", "numeric_month_first")
+        self.check_date("2026-12-25", "numeric_year_first")
+        self.check_date("25.12.2026", "numeric_day_first")
+
+    def test_ambiguous_order(self):
+        self.check_date("03/04/2026", "numeric_ambiguous")
+
+    def test_leap_years(self):
+        self.check_date("29/02/2024", "numeric_day_first")
+        self.check_date("2000-02-29", "numeric_year_first")
+        for text in ("29/02/2025", "1900-02-29", "February 29, 2023"):
+            self.assertEqual(find_dates(text), (), text)
+
+    def test_invalid_dates(self):
+        for text in ("31/04/2026", "13/14/2026", "00/12/2026", "2026-13-01",
+                     "31 April 2026", "February 30", "January 0000"):
+            self.assertEqual(find_dates(text), (), text)
+
+    def test_written_months(self):
+        self.check_date("25 December 2026", "written_day_first")
+        self.check_date("December 25, 2026", "written_month_first")
+        self.check_date("25 Dec. 2026", "written_day_first")
+        self.check_date("Sept. 3, 2026", "written_month_first")
+
+    def test_partial_dates(self):
+        self.check_date("29 February", "written_day_first")
+        self.check_date("March 15", "written_month_first")
+        self.check_date("December 2026", "written_month_year")
+
+    def test_ordinals(self):
+        for day in ("1st", "2nd", "3rd", "11th", "12th", "13th", "21st", "31st"):
+            self.check_date(f"{day} January 2026", "written_day_first")
+        self.check_date("December 25th, 2026", "written_month_first")
+        for day in ("1th", "11st", "12nd", "13rd", "22th"):
+            self.assertEqual(find_dates(f"{day} January 2026"), (), day)
+
+    def test_unsupported_or_incomplete_formats(self):
+        for text in ("25/12", "25/12/26", "25/12-2026", "2026", "December",
+                     "May I go?", "v1.2.3", "25\nDecember", "ID2026-12-25"):
+            self.assertEqual(find_dates(text), (), text)
+
+    def test_preserve_original_text_and_order(self):
+        text = "On 25TH\tDEC 2026, then 03/04/2027."
+        dates = find_dates(text)
+        self.assertEqual([d.span.extract(text) for d in dates],
+                         ["25TH\tDEC 2026", "03/04/2027"])
+
+    def test_repeated_dates_have_distinct_positions(self):
+        dates = find_dates("2026-12-25, 2026-12-25.")
+        self.assertEqual([d.span for d in dates], [TextSpan(0, 10), TextSpan(12, 22)])
+
+    def test_references_are_protected(self):
+        text = "Visit https://example.org/2026-12-25 or 25.12.2026@example.com on 25 Dec."
+        self.assertEqual([d.span.extract(text) for d in find_dates(text)], ["25 Dec"])
+
+    def test_sentence_period_after_full_month(self):
+        text = "We met on 25 December. 2026 was busy."
+        self.assertEqual([d.span.extract(text) for d in find_dates(text)], ["25 December"])
