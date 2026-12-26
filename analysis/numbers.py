@@ -193,3 +193,64 @@ def _parse_below_1000(parts: tuple[_NumberPart, ...], start: int) -> int | None:
 
     remainder_end = _parse_below_100(parts, remainder)
     return end if remainder_end is None else remainder_end
+
+
+def _extend_after_scale(parts: tuple[_NumberPart, ...], end: int) -> int:
+    """Optionally include 'and' followed by a final number from 1 to 99."""
+    if end >= len(parts) or parts[end].category != "connector":
+        return end
+
+    start = end + 1
+    if start >= len(parts) or parts[start].category == "zero":
+        return end
+
+    tail_end = _parse_below_100(parts, start)
+    if tail_end is None:
+        return end
+
+    # Keep 'two' with 'two hundred' or 'two thousand' in a separate expression.
+    if tail_end < len(parts) and parts[tail_end].category in ("hundred", "scale"):
+        return end
+
+    return tail_end
+
+
+def _parse_cardinal(parts: tuple[_NumberPart, ...], start: int) -> int | None:
+    """Return the exclusive end of one English cardinal number up to billions."""
+    if not 0 <= start < len(parts):
+        return None
+    if parts[start].category == "zero":
+        return start + 1
+
+    end = start
+    previous_scale: int | None = None
+
+    while end < len(parts) and parts[end].category != "zero":
+        # 'A million' uses 'a' directly. 'A hundred million' uses the hundreds parser.
+        if (
+            parts[end].category == "article"
+            and end + 1 < len(parts)
+            and parts[end + 1].category == "scale"
+        ):
+            group_end = end + 1
+        else:
+            group_end = _parse_below_1000(parts, end)
+
+        if group_end is None:
+            break
+
+        # A group without a scale is the final group.
+        if group_end == len(parts) or parts[group_end].category != "scale":
+            return group_end
+
+        scale = parts[group_end].value
+        if scale is None or (previous_scale is not None and scale >= previous_scale):
+            break
+
+        # Only commit to this group once its scale has been accepted.
+        previous_scale = scale
+        end = group_end + 1
+
+    if end == start:
+        return None
+    return _extend_after_scale(parts, end)
