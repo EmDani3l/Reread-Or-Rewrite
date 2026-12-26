@@ -2,7 +2,8 @@
 
 import re
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, time
+from typing import Literal
 
 from .passage import SpecialNumberExpression, TextSpan
 from .references import References, find_references
@@ -129,3 +130,75 @@ def find_dates(
             dates.append(SpecialNumberExpression(span, "date", style, (span,)))
 
     return tuple(dates)
+
+
+_TIME = re.compile(
+    r"(?<!\w)(?<![0-9][.:/])"
+    r"(?:"
+    r"(?P<compact>[0-9]{4})[ \t]*hrs"
+    r"|(?P<hour>[0-9]{1,2})"
+    r"(?::(?P<minute>[0-9]{2})(?::(?P<second>[0-9]{2}))?)?"
+    r"(?:[ \t]*(?P<marker>[ap](?:m|\.m\.?)|hrs))?"
+    r")"
+    r"(?!\w|[:.][0-9])",
+    re.IGNORECASE,
+)
+
+
+def _time_format(match: re.Match[str]) -> str | None:
+    """Validate a clock candidate and describe the convention it uses."""
+    compact = match["compact"]
+    marker = (match["marker"] or "").lower()
+
+    if compact:
+        hour = int(compact[:2])
+        minute = int(compact[2:])
+        second = 0
+    else:
+        # A bare integer or a duration such as '3 hrs' is not a clock time.
+        if not match["minute"] and marker in ("", "hrs"):
+            return None
+        hour = int(match["hour"])
+        minute = int(match["minute"] or 0)
+        second = int(match["second"] or 0)
+
+    try:
+        time(hour, minute, second)
+    except ValueError:
+        return None
+
+    if compact:
+        return "compact_24_hour"
+    if marker == "hrs":
+        return "twenty_four_hour"
+    if marker:
+        return "twelve_hour" if 1 <= hour <= 12 else None
+    if hour == 0 or hour > 12:
+        return "twenty_four_hour"
+    if match["second"]:
+        return "clock_unspecified"
+    return "time_or_ratio"
+
+
+def find_times(
+    text: str, refs: References | None = None
+) -> tuple[SpecialNumberExpression, ...]:
+    """Find clock times and ambiguous clock-like pairs in source order."""
+    if refs is None:
+        refs = find_references(text)
+    protected = refs.urls + refs.emails
+    results: list[SpecialNumberExpression] = []
+
+    for match in _TIME.finditer(text):
+        style = _time_format(match)
+        if style is None:
+            continue
+
+        span = TextSpan(*match.span())
+        if overlaps_any(span, protected):
+            continue
+
+        kind: Literal["time", "ambiguous"] = "ambiguous" if style == "time_or_ratio" else "time"
+        results.append(SpecialNumberExpression(span, kind, style, (span,)))
+
+    return tuple(results)
