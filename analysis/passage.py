@@ -43,6 +43,31 @@ class NumberExpression:
 
 
 @dataclass(frozen=True)
+class SpecialNumberExpression:
+    """A complete special format and the portions excluded from comparisons."""
+
+    span: TextSpan
+    kind: Literal["date", "time", "fraction", "range", "ratio", "ambiguous"]
+    format_type: str
+    excluded_spans: tuple[TextSpan, ...]
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.span.start < self.span.end:
+            raise ValueError("The expression must have a valid, non-empty span.")
+        if not self.excluded_spans:
+            raise ValueError("Provide at least one excluded span.")
+
+        previous_end = self.span.start
+        for part in self.excluded_spans:
+            if not previous_end <= part.start < part.end <= self.span.end:
+                raise ValueError(
+                    "Excluded spans must be non-empty, ordered, non-overlapping "
+                    "and inside the expression."
+                )
+            previous_end = part.end
+
+
+@dataclass(frozen=True)
 class LinguisticToken:
     """Grammatical information for one token from the language model."""
 
@@ -71,6 +96,7 @@ class ProcessedPassage:
     numbers: tuple[NumberExpression, ...] = ()
     tokens: tuple[LinguisticToken, ...] = ()
     punctuation: tuple[PunctuationMark, ...] = ()
+    special_numbers: tuple[SpecialNumberExpression, ...] = ()
 
     @property
     def word_count(self) -> int:
