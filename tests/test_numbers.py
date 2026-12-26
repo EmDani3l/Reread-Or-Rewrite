@@ -4,10 +4,13 @@ from unittest import TestCase
 
 from analysis.numbers import (
     _NumberPart,
+    _can_join,
     _classify_number_part,
+    _prepare_number_groups,
     find_digit_expressions
 )
 from analysis.passage import NumberExpression, TextSpan
+from analysis.words import extract_word_spans
 
 
 class TestDigitExpressions(TestCase):
@@ -112,3 +115,54 @@ class TestNumberParts(TestCase):
         ):
             with self.subTest(word=word):
                 self.assertIsNone(_classify_number_part(word))
+
+
+class TestNumberGroups(TestCase):
+    def group_texts(self, text: str) -> list[str]:
+        spans = extract_word_spans(text)
+        groups = _prepare_number_groups(text, spans)
+        results = []
+        for group in groups:
+            first = spans[group.start]
+            last = spans[group.start + len(group.parts) - 1]
+            results.append(text[first.start:last.end])
+        return results
+
+    def test_spaces_and_tabs_preserve_original_text(self):
+        text = "Read Twenty  \t three books."
+        self.assertEqual(self.group_texts(text), ["Twenty  \t three"])
+
+    def test_punctuation_and_line_breaks_split_groups(self):
+        for gap in (", ", ". ", "; ", " / ", "—", "\n", "\r\n", "\u00a0"):
+            with self.subTest(gap=gap):
+                self.assertEqual(self.group_texts(f"twenty{gap}three"), ["twenty", "three"])
+
+    def test_empty_gap_cannot_join(self):
+        self.assertFalse(_can_join("twentythree", TextSpan(0, 6), TextSpan(6, 11)))
+
+    def test_ordinary_words_and_digits_split_groups(self):
+        text = "two books three 43 four"
+        self.assertEqual(self.group_texts(text), ["two", "three", "four"])
+
+    def test_original_word_indices_and_categories(self):
+        text = "Read a hundred and forty-three pages, then five."
+        spans = extract_word_spans(text)
+        groups = _prepare_number_groups(text, spans)
+        self.assertEqual([group.start for group in groups], [1, 7])
+        self.assertEqual(
+            [part.category for part in groups[0].parts],
+            ["article", "hundred", "connector", "compound"],
+        )
+        self.assertEqual(groups[1].parts, (_NumberPart("unit", 5),))
+
+    def test_candidate_group_can_contain_multiple_numbers(self):
+        self.assertEqual(self.group_texts("five and six"), ["five and six"])
+        self.assertEqual(self.group_texts("three four"), ["three four"])
+
+    def test_zero_and_final_group_are_kept(self):
+        self.assertEqual(self.group_texts("zero, zero"), ["zero", "zero"])
+
+    def test_no_candidates(self):
+        for text in ("", "ordinary words", "43", "https://example.org/one"):
+            with self.subTest(text=text):
+                self.assertEqual(self.group_texts(text), [])
