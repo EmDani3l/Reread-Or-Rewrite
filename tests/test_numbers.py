@@ -10,7 +10,8 @@ from analysis.numbers import (
     _parse_below_1000,
     _parse_cardinal,
     _prepare_number_groups,
-    find_digit_expressions
+    find_digit_expressions,
+    find_spelled_out_expressions,
 )
 from analysis.passage import NumberExpression, TextSpan
 from analysis.words import extract_word_spans
@@ -350,3 +351,76 @@ class TestParseCardinal(TestCase):
         self.assertIsNone(_parse_cardinal((), 0))
         self.check_end("a million", None, start=-1)
         self.check_end("a million", None, start=2)
+
+
+class TestSpelledOutExpressions(TestCase):
+    def check_numbers(self, text: str, expected: list[str]) -> None:
+        numbers = find_spelled_out_expressions(text)
+        self.assertEqual([n.span.extract(text) for n in numbers], expected)
+        for number in numbers:
+            self.assertEqual(number.form, "spelled_out")
+            self.assertEqual(number.kind, "integer")
+
+    def test_full_passage(self):
+        text = (
+            "No one expected the company to sell two million three hundred thousand "
+            "products within its first three years. However, it had already sold "
+            "five hundred thousand within six months."
+        )
+        self.check_numbers(
+            text,
+            ["two million three hundred thousand", "three", "five hundred thousand", "six"],
+        )
+
+    def test_multiple_numbers_in_one_group(self):
+        self.check_numbers("I saw five twenty three six.", ["five", "twenty three", "six"])
+
+    def test_resume_after_rejected_scale(self):
+        self.check_numbers("five thousand two million", ["five thousand", "two million"])
+
+    def test_connectors_between_numbers(self):
+        self.check_numbers(
+            "one hundred and five hundred",
+            ["one hundred", "five hundred"],
+        )
+        self.check_numbers("a thousand and five", ["a thousand and five"])
+
+    def test_no_one_is_excluded(self):
+        self.check_numbers("No one saw five. NO\tONE saw six.", ["five", "six"])
+        self.check_numbers("no  one and two", ["two"])
+
+    def test_no_does_not_hide_a_longer_number(self):
+        self.check_numbers("No one hundred dollar notes.", ["one hundred"])
+        self.check_numbers("No one thousand tickets.", ["one thousand"])
+
+    def test_punctuation_and_line_breaks_block_the_exception(self):
+        for gap in (", ", ". ", "\n", "\r\n"):
+            with self.subTest(gap=gap):
+                self.check_numbers(f"No{gap}One arrived.", ["One"])
+
+    def test_standalone_one_and_zero(self):
+        self.check_numbers("One apple, one pear and zero oranges.", ["One", "one", "zero"])
+
+    def test_repeated_numbers_have_distinct_positions(self):
+        text = "Two, two and two."
+        self.assertEqual(
+            find_spelled_out_expressions(text),
+            (
+                NumberExpression(TextSpan(0, 3), "spelled_out"),
+                NumberExpression(TextSpan(5, 8), "spelled_out"),
+                NumberExpression(TextSpan(13, 16), "spelled_out"),
+            ),
+        )
+
+    def test_preserve_original_formatting(self):
+        text = "Read TWENTY  \t three, then Forty\u2011Five."
+        self.check_numbers(text, ["TWENTY  \t three", "Forty\u2011Five"])
+
+    def test_ignore_digits_and_references(self):
+        text = "Email one@example.com or visit https://example.org/two for 43 or three."
+        self.check_numbers(text, ["three"])
+
+    def test_no_matches(self):
+        for text in ("", "No one.", "a book and a pen", "hundred million", "43", "first"):
+            with self.subTest(text=text):
+                self.assertEqual(find_spelled_out_expressions(text), ())
