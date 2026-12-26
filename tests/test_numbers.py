@@ -6,6 +6,7 @@ from analysis.numbers import (
     _NumberPart,
     _can_join,
     _classify_number_part,
+    _parse_below_100,
     _prepare_number_groups,
     find_digit_expressions
 )
@@ -166,3 +167,55 @@ class TestNumberGroups(TestCase):
         for text in ("", "ordinary words", "43", "https://example.org/one"):
             with self.subTest(text=text):
                 self.assertEqual(self.group_texts(text), [])
+
+
+class TestParseBelow100(TestCase):
+    def group_parts(self, text: str) -> tuple[_NumberPart, ...]:
+        groups = _prepare_number_groups(text, extract_word_spans(text))
+        self.assertEqual(len(groups), 1)
+        return groups[0].parts
+
+    def test_single_word_numbers(self):
+        for word in ("zero", "one", "nine", "ten", "nineteen", "twenty", "ninety"):
+            with self.subTest(word=word):
+                self.assertEqual(_parse_below_100(self.group_parts(word), 0), 1)
+
+    def test_hyphenated_number_uses_one_part(self):
+        parts = self.group_parts("forty-three five")
+        self.assertEqual(_parse_below_100(parts, 0), 1)
+
+    def test_all_separated_tens_and_units(self):
+        tens = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+        units = "one two three four five six seven eight nine".split()
+        for left in tens:
+            for right in units:
+                text = f"{left} {right}"
+                with self.subTest(text=text):
+                    self.assertEqual(_parse_below_100(self.group_parts(text), 0), 2)
+
+    def test_other_pairs_stay_separate(self):
+        for text in ("five six", "ten three", "twenty zero", "forty fifty", "five and six"):
+            with self.subTest(text=text):
+                self.assertEqual(_parse_below_100(self.group_parts(text), 0), 1)
+
+    def test_non_numeric_starts(self):
+        for word in ("a", "and", "hundred", "thousand", "million", "billion"):
+            with self.subTest(word=word):
+                self.assertIsNone(_parse_below_100(self.group_parts(word), 0))
+
+    def test_invalid_positions(self):
+        parts = self.group_parts("seven")
+        self.assertIsNone(_parse_below_100((), 0))
+        self.assertIsNone(_parse_below_100(parts, -1))
+        self.assertIsNone(_parse_below_100(parts, len(parts)))
+
+    def test_resume_inside_a_group(self):
+        parts = self.group_parts("five twenty three six")
+        self.assertEqual(_parse_below_100(parts, 0), 1)
+        self.assertEqual(_parse_below_100(parts, 1), 3)
+        self.assertEqual(_parse_below_100(parts, 3), 4)
+
+    def test_comma_blocks_a_two_word_number(self):
+        text = "Read twenty, three."
+        groups = _prepare_number_groups(text, extract_word_spans(text))
+        self.assertEqual([_parse_below_100(g.parts, 0) for g in groups], [1, 1])
