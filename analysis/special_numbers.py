@@ -1,7 +1,7 @@
 """Recognition and validation of special numerical formats."""
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import date, time
 from typing import Literal
 
@@ -200,5 +200,89 @@ def find_times(
 
         kind: Literal["time", "ambiguous"] = "ambiguous" if style == "time_or_ratio" else "time"
         results.append(SpecialNumberExpression(span, kind, style, (span,)))
+
+    return tuple(results)
+
+
+_FRACTION_GLYPHS = "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
+
+_FRACTION_OR_RATIO = re.compile(
+    r"(?<!\w)(?<![0-9][.,:/⁄])"
+    r"(?:"
+    r"(?P<chain>[0-9]+(?:[ \t]*[:/⁄][ \t]*[0-9]+){2,})"
+    rf"|(?P<glyph>(?:[0-9]+[ \t]*)?[{_FRACTION_GLYPHS}])"
+    r"|(?P<left>[0-9]+)[ \t]*:[ \t]*(?P<right>[0-9]+)"
+    r"|(?:(?P<whole>[0-9]+)[ \t]+)?"
+    r"(?P<top>[0-9]+)[ \t]*(?P<slash>[/⁄])[ \t]*(?P<bottom>[0-9]+)"
+    r")"
+    r"(?!\w|[.,][0-9]|[ \t]*[:/⁄][ \t]*[0-9])"
+)
+
+_CLOCK_MARKER = re.compile(r"[ \t]*(?:[ap]\.?m|hrs)\b", re.IGNORECASE)
+
+
+def _classify_pair(text: str, match: re.Match[str]) -> SpecialNumberExpression | None:
+    """Classify a candidate after higher-priority matches have been removed."""
+    span = TextSpan(*match.span())
+
+    if match["glyph"]:
+        style = "unicode" if len(match["glyph"]) == 1 else "mixed_unicode"
+        return SpecialNumberExpression(span, "fraction", style, (span,))
+
+    if match["left"]:
+        if _CLOCK_MARKER.match(text, span.end):
+            return None
+        if not (match["left"] + match["right"]).strip("0"):
+            return None
+        return SpecialNumberExpression(span, "ratio", "colon", (span,))
+
+    top, bottom = match["top"], match["bottom"]
+    if not bottom.strip("0"):
+        return None
+
+    style = "slash"
+    if match["whole"]:
+        style = "mixed_slash"
+    elif match["slash"] == "⁄":
+        style = "fraction_slash"
+    elif len(top) == len(bottom) == 2 and match[0] == f"{top}/{bottom}":
+        a, b = int(top), int(bottom)
+        if _valid_date(2000, a, b) or _valid_date(2000, b, a):
+            return SpecialNumberExpression(span, "ambiguous", "fraction_or_date", (span,))
+
+    return SpecialNumberExpression(span, "fraction", style, (span,))
+
+
+def _unprotected_gaps(
+    text: str, protected: Iterable[TextSpan]
+) -> Iterator[tuple[int, int]]:
+    """Yield the start and end of each gap in original character positions."""
+    cursor = 0
+    for span in sorted(protected, key=lambda s: s.start):
+        if cursor < span.start:
+            yield cursor, span.start
+        cursor = max(cursor, span.end)
+    if cursor < len(text):
+        yield cursor, len(text)
+
+
+def find_fractions_and_ratios(
+    text: str, refs: References | None = None
+) -> tuple[SpecialNumberExpression, ...]:
+    """Return only new matches. Existing dates and clock candidates take priority."""
+    if refs is None:
+        refs = find_references(text)
+
+    earlier = find_dates(text, refs) + find_times(text, refs)
+    protected = refs.urls + refs.emails + tuple(item.span for item in earlier)
+    results: list[SpecialNumberExpression] = []
+
+    for start, end in _unprotected_gaps(text, protected):
+        for match in _FRACTION_OR_RATIO.finditer(text, start, end):
+            if match["chain"]:
+                continue
+            item = _classify_pair(text, match)
+            if item is not None:
+                results.append(item)
 
     return tuple(results)
