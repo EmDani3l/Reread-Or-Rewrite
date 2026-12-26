@@ -3,7 +3,13 @@
 from unittest import TestCase
 
 from analysis.passage import ProcessedPassage, SpecialNumberExpression, TextSpan
-from analysis.special_numbers import find_dates, find_times, overlaps_any, spans_overlap
+from analysis.special_numbers import (
+    find_dates,
+    find_times,
+    find_fractions_and_ratios,
+    overlaps_any,
+    spans_overlap,
+)
 
 
 class TestSpecialNumberExpression(TestCase):
@@ -210,3 +216,84 @@ class TestTimes(TestCase):
     def test_references_are_protected(self):
         text = "Visit https://example.org/15:30 or email 3pm@example.org at 6pm."
         self.assertEqual([t.span.extract(text) for t in find_times(text)], ["6pm"])
+
+
+class TestFractionsAndRatios(TestCase):
+    def check_item(self, text: str, kind: str, style: str) -> None:
+        items = find_fractions_and_ratios(text)
+        self.assertEqual(len(items), 1, text)
+        item = items[0]
+        self.assertEqual((item.kind, item.format_type), (kind, style))
+        self.assertEqual(item.span, TextSpan(0, len(text)))
+        self.assertEqual(item.excluded_spans, (item.span,))
+
+    def test_slash_fractions(self):
+        for text in ("1/2", "3/4", "0/5", "7/3", "1 / 2", "3\t/\t4"):
+            self.check_item(text, "fraction", "slash")
+
+    def test_fraction_symbols(self):
+        for text in ("½", "¼", "¾", "⅓", "⅝"):
+            self.check_item(text, "fraction", "unicode")
+        self.check_item("3⁄4", "fraction", "fraction_slash")
+
+    def test_mixed_fractions(self):
+        self.check_item("1 1/2", "fraction", "mixed_slash")
+        self.check_item("2½", "fraction", "mixed_unicode")
+        self.check_item("2 ½", "fraction", "mixed_unicode")
+
+    def test_zero_denominators(self):
+        for text in ("1/0", "3/00", "0/0", "1 2/0"):
+            self.assertEqual(find_fractions_and_ratios(text), (), text)
+
+    def test_ratios(self):
+        for text in ("3:2", "16:9", "1:100", "3 : 2", "0:1", "1:0"):
+            self.check_item(text, "ratio", "colon")
+        self.assertEqual(find_fractions_and_ratios("0:0"), ())
+
+    def test_possible_partial_dates(self):
+        for text in ("03/04", "25/12", "12/25", "29/02"):
+            self.check_item(text, "ambiguous", "fraction_or_date")
+        self.check_item("31/04", "fraction", "slash")
+
+    def test_dates_are_protected(self):
+        for text in ("25/12/2026", "12/25/2026", "03/04/2026"):
+            self.assertEqual(find_fractions_and_ratios(text), (), text)
+
+    def test_times_keep_priority(self):
+        for text in ("3:30 pm", "15:30", "10:20", "09:30", "23:59:59"):
+            self.assertEqual(len(find_times(text)), 1, text)
+            self.assertEqual(find_fractions_and_ratios(text), (), text)
+
+    def test_reject_chains_and_invalid_marked_times(self):
+        for text in ("31/02/2025", "1 / 2 / 3", "1:2:3", "15:30 pm", "3:7 a.m."):
+            self.assertEqual(find_fractions_and_ratios(text), (), text)
+
+    def test_boundaries(self):
+        for text in ("ID1/2", "3/4kg", "1.5/2", "3/4.2", "1\n/2"):
+            self.assertEqual(find_fractions_and_ratios(text), (), text)
+
+    def test_references_are_protected(self):
+        text = "See https://example.org/1/2 and https://example.org/16:9."
+        self.assertEqual(find_fractions_and_ratios(text), ())
+
+    def test_fraction_immediately_after_date(self):
+        text = "2026-12-25 3/4"
+        items = find_fractions_and_ratios(text)
+        self.assertEqual([item.span for item in items], [TextSpan(11, 14)])
+
+    def test_order_and_repeated_offsets(self):
+        text = "1/2, 16:9, 1/2."
+        items = find_fractions_and_ratios(text)
+        self.assertEqual(
+            [item.span for item in items],
+            [TextSpan(0, 3), TextSpan(5, 9), TextSpan(11, 14)],
+        )
+
+    def test_combined_passage(self):
+        text = "On 25/12/2026 at 10:20 we used 1½ cups in a 3:2 ratio."
+        items = find_dates(text) + find_times(text) + find_fractions_and_ratios(text)
+        ordered = sorted(items, key=lambda item: item.span.start)
+        self.assertEqual(
+            [item.span.extract(text) for item in ordered],
+            ["25/12/2026", "10:20", "1½", "3:2"],
+        )
