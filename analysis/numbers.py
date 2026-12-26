@@ -161,3 +161,35 @@ def _parse_below_100(parts: tuple[_NumberPart, ...], start: int) -> int | None:
         return end + 1
 
     return end
+
+
+def _starts_hundreds(parts: tuple[_NumberPart, ...], start: int) -> bool:
+    """Check for a unit or article immediately followed by 'hundred'."""
+    return (
+        0 <= start < len(parts) - 1
+        and parts[start].category in ("unit", "article")
+        and parts[start + 1].category == "hundred"
+    )
+
+
+def _parse_below_1000(parts: tuple[_NumberPart, ...], start: int) -> int | None:
+    """Return the exclusive end of one cardinal number below 1,000."""
+    if not _starts_hundreds(parts, start):
+        return _parse_below_100(parts, start)
+
+    # The multiplier and 'hundred' already form a complete number.
+    end = start + 2
+    remainder = end
+    if remainder < len(parts) and parts[remainder].category == "connector":
+        remainder += 1
+
+    # Leave 'and' outside the number unless a valid remainder follows.
+    if remainder >= len(parts) or parts[remainder].category == "zero":
+        return end
+
+    # In 'one hundred and five hundred', keep 'five' with its own 'hundred'.
+    if _starts_hundreds(parts, remainder):
+        return end
+
+    remainder_end = _parse_below_100(parts, remainder)
+    return end if remainder_end is None else remainder_end
