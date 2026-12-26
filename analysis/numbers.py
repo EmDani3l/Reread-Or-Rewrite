@@ -254,3 +254,48 @@ def _parse_cardinal(parts: tuple[_NumberPart, ...], start: int) -> int | None:
     if end == start:
         return None
     return _extend_after_scale(parts, end)
+
+
+def _is_no_one(
+    text: str,
+    spans: tuple[TextSpan, ...],
+    first: int,
+    stop: int,
+) -> bool:
+    """Exclude standalone 'one' immediately following 'no' across spaces or tabs."""
+    if first == 0 or stop != first + 1:
+        return False
+
+    previous = spans[first - 1]
+    current = spans[first]
+    return (
+        normalise_word(current.extract(text)) == "one"
+        and _can_join(text, previous, current)
+        and normalise_word(previous.extract(text)) == "no"
+    )
+
+
+def find_spelled_out_expressions(text: str) -> tuple[NumberExpression, ...]:
+    """Find English cardinal numbers in source order, preserving repetitions."""
+    spans = extract_word_spans(text)
+    numbers: list[NumberExpression] = []
+
+    for group in _prepare_number_groups(text, spans):
+        index = 0
+        while index < len(group.parts):
+            end = _parse_cardinal(group.parts, index)
+            if end is None:
+                index += 1
+                continue
+
+            # Convert group-relative positions to passage-wide word indices.
+            first = group.start + index
+            stop = group.start + end
+
+            if not _is_no_one(text, spans, first, stop):
+                span = TextSpan(spans[first].start, spans[stop - 1].end)
+                numbers.append(NumberExpression(span, "spelled_out", kind="integer"))
+
+            index = end
+
+    return tuple(numbers)
