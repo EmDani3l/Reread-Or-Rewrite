@@ -8,6 +8,7 @@ from analysis.numbers import (
     _classify_number_part,
     _parse_below_100,
     _parse_below_1000,
+    _parse_cardinal,
     _prepare_number_groups,
     find_digit_expressions
 )
@@ -278,3 +279,74 @@ class TestParseBelow1000(TestCase):
         self.assertIsNone(_parse_below_1000((), 0))
         self.check_end("one hundred", None, start=-1)
         self.check_end("one hundred", None, start=2)
+
+
+class TestParseCardinal(TestCase):
+    def check_end(self, text: str, expected: int | None, start: int = 0) -> None:
+        groups = _prepare_number_groups(text, extract_word_spans(text))
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(_parse_cardinal(groups[0].parts, start), expected, text)
+
+    def test_smaller_numbers(self):
+        self.check_end("zero", 1)
+        self.check_end("forty three", 2)
+        self.check_end("a hundred and five", 4)
+        self.check_end("one hundred and five hundred", 2)
+
+    def test_each_scale_and_article(self):
+        for scale in ("thousand", "million", "billion"):
+            with self.subTest(scale=scale):
+                self.check_end(f"two {scale}", 2)
+                self.check_end(f"a {scale}", 2)
+                self.check_end(f"a hundred {scale}", 3)
+                self.check_end(f"one hundred and five {scale}", 5)
+
+    def test_descending_and_skipped_scales(self):
+        self.check_end("two billion three million four thousand five", 7)
+        self.check_end("one billion five thousand", 4)
+        self.check_end("two million three hundred thousand", 5)
+        self.check_end("five thousand six hundred and twelve", 6)
+
+    def test_maximum_supported_cardinal(self):
+        group = "nine hundred and ninety-nine"
+        text = f"{group} billion {group} million {group} thousand {group}"
+        self.check_end(text, 19)
+
+    def test_final_connector(self):
+        self.check_end("one million and five", 4)
+        self.check_end("two thousand and twenty-six", 4)
+        self.check_end("a billion and ninety nine", 5)
+
+    def test_connector_requires_a_valid_remainder(self):
+        self.check_end("one thousand and", 2)
+        self.check_end("one thousand and zero", 2)
+        self.check_end("one thousand and five hundred", 2)
+        self.check_end("one million and two thousand", 2)
+
+    def test_repeated_and_increasing_scales(self):
+        for text in ("five thousand two million", "one million two million"):
+            with self.subTest(text=text):
+                self.check_end(text, 2)
+                self.check_end(text, 4, start=2)
+
+    def test_rejected_scale_preserves_the_whole_next_group(self):
+        text = "one thousand two hundred million"
+        self.check_end(text, 2)
+        self.check_end(text, 5, start=2)
+
+    def test_separate_numbers_with_connector(self):
+        text = "one thousand and two thousand"
+        self.check_end(text, 2)
+        self.check_end(text, 5, start=3)
+
+    def test_zero_and_missing_multipliers(self):
+        self.check_end("zero million", 1)
+        self.check_end("one thousand zero", 2)
+        self.check_end("one million million", 2)
+        for word in ("a", "and", "hundred", "thousand", "million", "billion"):
+            self.check_end(word, None)
+
+    def test_invalid_positions(self):
+        self.assertIsNone(_parse_cardinal((), 0))
+        self.check_end("a million", None, start=-1)
+        self.check_end("a million", None, start=2)
