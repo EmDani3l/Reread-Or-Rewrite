@@ -1,8 +1,12 @@
-"""Digit recognition and classification for Phase 3.5.3.2."""
+"""Tests for digit expressions and English cardinal number components."""
 
 from unittest import TestCase
 
-from analysis.numbers import find_digit_expressions
+from analysis.numbers import (
+    _NumberPart,
+    _classify_number_part,
+    find_digit_expressions
+)
 from analysis.passage import NumberExpression, TextSpan
 
 
@@ -51,3 +55,60 @@ class TestDigitExpressions(TestCase):
                 NumberExpression(TextSpan(11, 14), "digits", kind="currency"),
             ),
         )
+
+
+class TestNumberParts(TestCase):
+    UNITS = "one two three four five six seven eight nine".split()
+    TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+    def test_zero_and_units(self):
+        self.assertEqual(_classify_number_part("zero"), _NumberPart("zero", 0))
+        for value, word in enumerate(self.UNITS, start=1):
+            self.assertEqual(_classify_number_part(word), _NumberPart("unit", value))
+
+    def test_ten_to_nineteen(self):
+        words = (
+            "ten eleven twelve thirteen fourteen fifteen "
+            "sixteen seventeen eighteen nineteen"
+        ).split()
+        for value, word in enumerate(words, start=10):
+            self.assertEqual(_classify_number_part(word), _NumberPart("teen", value))
+
+    def test_tens(self):
+        for digit, word in enumerate(self.TENS, start=2):
+            self.assertEqual(_classify_number_part(word), _NumberPart("tens", digit * 10))
+
+    def test_hundred_and_scales(self):
+        self.assertEqual(_classify_number_part("hundred"), _NumberPart("hundred", 100))
+        for word, value in [
+            ("thousand", 1_000),
+            ("million", 1_000_000),
+            ("billion", 1_000_000_000),
+        ]:
+            self.assertEqual(_classify_number_part(word), _NumberPart("scale", value))
+
+    def test_all_hyphenated_cardinals(self):
+        for tens, left in enumerate(self.TENS, start=2):
+            for unit, right in enumerate(self.UNITS, start=1):
+                word = f"{left}-{right}"
+                with self.subTest(word=word):
+                    expected = _NumberPart("compound", tens * 10 + unit)
+                    self.assertEqual(_classify_number_part(word), expected)
+
+    def test_case_and_hyphen_variants(self):
+        for word in ("FORTY-THREE", "Forty\u2010three", "fOrTy\u2011ThReE"):
+            self.assertEqual(_classify_number_part(word), _NumberPart("compound", 43))
+
+    def test_article_and_connector_have_no_value(self):
+        self.assertEqual(_classify_number_part("A"), _NumberPart("article", None))
+        self.assertEqual(_classify_number_part("and"), _NumberPart("connector", None))
+
+    def test_rejected_words_and_compounds(self):
+        for word in (
+            "apple", "dozen", "nil", "nought", "hundreds", "trillion",
+            "fourty", "ninty", "first", "twenty-first", "43", "forty three",
+            "twenty-zero", "twenty-ten", "five-six", "three-hundred",
+            "forty-three-year-old", "twenty--one", "one-two-three",
+        ):
+            with self.subTest(word=word):
+                self.assertIsNone(_classify_number_part(word))
