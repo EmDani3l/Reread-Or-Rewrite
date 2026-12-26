@@ -104,3 +104,44 @@ def _classify_number_part(word: str) -> _NumberPart | None:
         return _NumberPart("compound", _TENS[tens] + _UNITS[unit])
 
     return None
+
+
+@dataclass(frozen=True)
+class _CandidateGroup:
+    """Adjacent number parts that the parser may examine together."""
+
+    start: int  # Index in the original tuple of written word spans.
+    parts: tuple[_NumberPart, ...]
+
+
+def _can_join(text: str, left: TextSpan, right: TextSpan) -> bool:
+    """Allow one or more spaces or tabs between consecutive words."""
+    gap = text[left.end:right.start]
+    return bool(gap) and all(char in " \t" for char in gap)
+
+
+def _prepare_number_groups(
+    text: str,
+    spans: tuple[TextSpan, ...],
+) -> tuple[_CandidateGroup, ...]:
+    """Classify each word once and keep the original word indices."""
+    groups: list[_CandidateGroup] = []
+    parts: list[_NumberPart] = []
+    start = 0
+
+    for index, span in enumerate(spans):
+        part = _classify_number_part(span.extract(text))
+
+        if parts and (part is None or not _can_join(text, spans[index - 1], span)):
+            groups.append(_CandidateGroup(start, tuple(parts)))
+            parts.clear()
+
+        if part is not None:
+            if not parts:
+                start = index
+            parts.append(part)
+
+    if parts:
+        groups.append(_CandidateGroup(start, tuple(parts)))
+
+    return tuple(groups)
