@@ -145,3 +145,19 @@ def _prepare_number_groups(
         groups.append(_CandidateGroup(start, tuple(parts)))
 
     return tuple(groups)
+
+
+def _parse_below_100(parts: tuple[_NumberPart, ...], start: int) -> int | None:
+    """Return the exclusive end index of one number from zero to ninety-nine."""
+    if not 0 <= start < len(parts):
+        return None
+
+    category = parts[start].category
+    if category not in ("zero", "unit", "teen", "tens", "compound"):
+        return None
+
+    end = start + 1
+    if category == "tens" and end < len(parts) and parts[end].category == "unit":
+        return end + 1
+
+    return end
