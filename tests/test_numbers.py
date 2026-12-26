@@ -7,6 +7,7 @@ from analysis.numbers import (
     _can_join,
     _classify_number_part,
     _parse_below_100,
+    _parse_below_1000,
     _prepare_number_groups,
     find_digit_expressions
 )
@@ -219,3 +220,61 @@ class TestParseBelow100(TestCase):
         text = "Read twenty, three."
         groups = _prepare_number_groups(text, extract_word_spans(text))
         self.assertEqual([_parse_below_100(g.parts, 0) for g in groups], [1, 1])
+
+
+class TestParseBelow1000(TestCase):
+    def check_end(self, text: str, expected: int | None, start: int = 0) -> None:
+        groups = _prepare_number_groups(text, extract_word_spans(text))
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(_parse_below_1000(groups[0].parts, start), expected, text)
+
+    def test_smaller_numbers_still_work(self):
+        self.check_end("zero", 1)
+        self.check_end("fifteen", 1)
+        self.check_end("forty three", 2)
+        self.check_end("ninety-nine", 1)
+
+    def test_hundreds_multipliers(self):
+        for word in "a one two three four five six seven eight nine".split():
+            with self.subTest(word=word):
+                self.check_end(f"{word} hundred", 2)
+
+    def test_remainder_with_and_without_connector(self):
+        self.check_end("two hundred five", 3)
+        self.check_end("two hundred and five", 4)
+        self.check_end("a hundred and nineteen", 4)
+        self.check_end("three hundred forty three", 4)
+        self.check_end("nine hundred and ninety-nine", 4)
+        self.check_end("nine hundred and ninety nine", 5)
+
+    def test_invalid_remainders_leave_connector_outside(self):
+        self.check_end("one hundred and", 2)
+        self.check_end("one hundred and zero", 2)
+        self.check_end("one hundred zero", 2)
+        self.check_end("one hundred and and five", 2)
+
+    def test_separate_hundreds(self):
+        text = "one hundred and five hundred"
+        self.check_end(text, 2)
+        self.check_end(text, 5, start=3)
+        self.check_end("two hundred three hundred", 2)
+
+    def test_stop_before_larger_scales(self):
+        self.check_end("one hundred and five thousand", 4)
+        self.check_end("six hundred million", 2)
+        self.check_end("two billion", 1)
+
+    def test_unsupported_multipliers_and_starts(self):
+        self.check_end("twelve hundred", 1)
+        self.check_end("zero hundred", 1)
+        self.check_end("hundred five", None)
+        self.check_end("a thousand", None)
+        self.check_end("and five", None)
+
+    def test_start_inside_group(self):
+        self.check_end("five and a hundred and twenty three six", 7, start=2)
+
+    def test_invalid_positions(self):
+        self.assertIsNone(_parse_below_1000((), 0))
+        self.check_end("one hundred", None, start=-1)
+        self.check_end("one hundred", None, start=2)
