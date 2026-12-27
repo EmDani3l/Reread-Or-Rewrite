@@ -1539,6 +1539,176 @@ class TestDescendingScaleGroups(TestCase):
         self.assertEqual(first.form_changes, 2)
         self.assertEqual(second.form_changes, 1)
 
+    def test_article_before_a_scale(self):
+        for text, expected in (
+            ("a hundred and 50", "150"),
+            ("A thousand 25", "1025"),
+            ("a million 500 thousand", "1500000"),
+            ("a billion 20 million", "1020000000"),
+        ):
+            with self.subTest(text=text):
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(
+                    number.coefficient_forms[0],
+                    "spelled_out",
+                )
+                self.assertEqual(index, len(extract_word_spans(text)))
+
+    def test_article_in_later_component(self):
+        text = "2 million a thousand and 30"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2001030"))
+        self.assertEqual(
+            number.component_texts(text),
+            ("2 million", "a thousand", "30"),
+        )
+        self.assertEqual(number.form_changes, 2)
+
+    def test_ordinary_article_is_not_a_number(self):
+        self.check_boundary(
+            "3 million",
+            "a book",
+            "and a person",
+            "a few thousand",
+        )
+
+        for text in (
+            "a 50",
+            "a million",
+            "a thousand and five",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(text, extract_word_spans(text))
+                )
+
+    def test_no_one_does_not_start_a_group(self):
+        text = "No one expected 2 million and five visitors."
+        words = extract_word_spans(text)
+
+        self.assertIsNone(parse_scale_group(text, words, 1))
+
+        number, index = self.read_group(text, 3)
+
+        self.assertEqual(number.value, Decimal("2000005"))
+        self.assertEqual(words[index].extract(text), "visitors")
+
+    def test_one_in_ordinary_phrases(self):
+        self.check_boundary(
+            "3 million",
+            "one another",
+            "one by one",
+            "and ONE at a time",
+        )
+
+    def test_one_as_valid_remainder(self):
+        text = "2 hundred and one person"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("201"))
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "person",
+        )
+
+    def test_written_fraction_boundaries(self):
+        self.check_boundary(
+            "3 million",
+            "one half",
+            "1 quarter",
+            "two thirds",
+            "three quarters",
+            "five and a half",
+        )
+
+    def test_written_percentages_and_times(self):
+        self.check_boundary(
+            "3 million",
+            "and five percent",
+            "20 per cent",
+            "five o'clock",
+            "and 7 o’clock",
+        )
+
+    def test_day_month_year_boundaries(self):
+        self.check_boundary(
+            "3 million",
+            "5 May 2026",
+            "and 12 September 2025",
+            "7 Feb. 2024",
+        )
+
+    def test_word_endpoint_boundaries(self):
+        self.check_boundary(
+            "3 million",
+            "five to ten",
+            "5 to twenty-five",
+            "and five – ten",
+            "five to a thousand",
+        )
+
+    def test_to_before_ordinary_words(self):
+        for ending in ("to charity", "to a charity"):
+            with self.subTest(ending=ending):
+                text = f"3 million and five {ending}"
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal("3000005"))
+                self.assertEqual(
+                    extract_word_spans(text)[index].extract(text),
+                    "to",
+                )
+
+    def test_existing_numerical_boundaries(self):
+        self.check_boundary(
+            "3 million",
+            "1/2",
+            "10:30",
+            "3 PM",
+            "20%",
+            "20–30",
+            "5-year-old",
+            "20 + 30",
+            "15/04/2026",
+        )
+
+    def test_rejection_preserves_previous_components(self):
+        text = "2 billion three million 500 thousand and five percent"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2003500000"))
+        self.assertEqual(
+            number.component_texts(text),
+            (
+                "2 billion",
+                "three million",
+                "500 thousand",
+            ),
+        )
+        self.assertEqual(number.separators(text), (" ", " "))
+        self.assertEqual(number.form_changes, 2)
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "and",
+        )
+
+    def test_rejected_digit_leaves_pure_cardinal(self):
+        for text in (
+            "two hundred and 5 percent",
+            "a million 5 May 2026",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(text, extract_word_spans(text))
+                )
+
 
 class TestComponentGroupForm(TestCase):
 
