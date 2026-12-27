@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import get_args, get_type_hints
 from unittest import TestCase
+from unittest.mock import patch
 
 from analysis.mixed_numbers import (
     MixedNumber,
@@ -14,6 +15,7 @@ from analysis.mixed_numbers import (
     parse_digit_scale,
     parse_scale_group,
     scale_multiplier,
+    find_mixed_numbers,
 )
 from analysis.passage import NumberExpression, TextSpan
 from analysis.words import extract_word_spans
@@ -1855,3 +1857,138 @@ class TestComponentGroupForm(TestCase):
         ]
 
         self.assertIsNone(component_group_form(group))
+
+
+class TestFindMixedNumbers(TestCase):
+    def test_empty_passage(self):
+        for text in ("", "   ", "\t\n", "..."):
+            with self.subTest(text=text):
+                self.assertEqual(find_mixed_numbers(text), ())
+
+    def test_no_mixed_numbers(self):
+        for text in (
+            "Ordinary words only.",
+            "There were 25 people.",
+            "Three million five thousand people attended.",
+            "500",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(find_mixed_numbers(text), ())
+
+    def test_single_match_in_sentence(self):
+        text = "Sales reached 2 million five thousand and 20 last year."
+
+        number, = find_mixed_numbers(text)
+
+        self.assertEqual(number.value, Decimal("2005020"))
+        self.assertEqual(
+            number.span.extract(text),
+            "2 million five thousand and 20",
+        )
+
+    def test_matches_at_both_ends(self):
+        text = "3 million grew to 5 million"
+
+        numbers = find_mixed_numbers(text)
+
+        self.assertEqual(
+            [n.span.extract(text) for n in numbers],
+            ["3 million", "5 million"],
+        )
+
+    def test_multiple_matches_in_reading_order(self):
+        text = (
+            "Revenue was $2 million five hundred thousand. "
+            "We hired three thousand 500 people and served "
+            "1.5 million customers."
+        )
+
+        numbers = find_mixed_numbers(text)
+
+        self.assertIsInstance(numbers, tuple)
+        self.assertEqual(
+            [n.value for n in numbers],
+            [
+                Decimal("2500000"),
+                Decimal("3500"),
+                Decimal("1500000"),
+            ],
+        )
+        self.assertEqual(numbers[0].currency, "$")
+        self.assertTrue(numbers[2].has_decimal)
+
+    def test_no_nested_matches(self):
+        text = "2 billion three million 500 thousand and twenty"
+
+        number, = find_mixed_numbers(text)
+
+        self.assertEqual(number.span.extract(text), text)
+        self.assertEqual(number.value, Decimal("2003500020"))
+        self.assertEqual(number.form_changes, 3)
+
+    def test_resume_at_first_unread_word(self):
+        text = "2 million 500 thousand 3 million"
+
+        numbers = find_mixed_numbers(text)
+
+        self.assertEqual(
+            [n.span.extract(text) for n in numbers],
+            ["2 million 500 thousand", "3 million"],
+        )
+
+    def test_repeated_occurrences_keep_offsets(self):
+        text = "3 million here and 3 million there."
+
+        first, second = find_mixed_numbers(text)
+
+        self.assertEqual(first.value, second.value)
+        self.assertEqual(
+            first.span.start,
+            text.index("3 million"),
+        )
+        self.assertEqual(
+            second.span.start,
+            text.rindex("3 million"),
+        )
+        self.assertLessEqual(first.span.end, second.span.start)
+
+    def test_resume_after_an_unsuccessful_start(self):
+        text = "A few people donated a million 500 thousand."
+
+        number, = find_mixed_numbers(text)
+
+        self.assertEqual(
+            number.span.extract(text),
+            "a million 500 thousand",
+        )
+        self.assertEqual(number.value, Decimal("1500000"))
+
+    def test_scanner_retains_formatting(self):
+        text = "About 3 MILLION\tTwenty-Five Thousand  AND 60 arrived."
+
+        number, = find_mixed_numbers(text)
+
+        self.assertEqual(
+            number.component_texts(text),
+            ("3 MILLION", "Twenty-Five Thousand", "60"),
+        )
+        self.assertEqual(
+            number.separators(text),
+            ("\t", "  AND "),
+        )
+
+    def test_reuse_supplied_word_spans(self):
+        text = "We counted two hundred and 50 people."
+        words = extract_word_spans(text)
+
+        with patch("analysis.mixed_numbers.extract_word_spans") as extract:
+            number, = find_mixed_numbers(text, words)
+            extract.assert_not_called()
+
+        self.assertEqual(number.value, Decimal("250"))
+
+    def test_explicit_empty_spans(self):
+        self.assertEqual(
+            find_mixed_numbers("3 million", ()),
+            (),
+        )
