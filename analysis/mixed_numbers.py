@@ -297,6 +297,53 @@ def _scale_follows(
         and scale_multiplier(following.extract(text)) is not None
     )
 
+
+def _parse_spelled_scaled_component(
+    text: str,
+    words: tuple[TextSpan, ...],
+    start: int,
+) -> tuple[ParsedComponent, int] | None:
+    """Read a spelled-out coefficient followed by thousand, million or billion."""
+
+    # Up to five coefficient words, followed by one scale word.
+    for scale_index in range(start + 1, min(start + 6, len(words))):
+        scale_word = words[scale_index]
+        gap = text[words[scale_index - 1].end:scale_word.start]
+
+        if not re.fullmatch(r"[ \t]+", gap):
+            return None
+
+        multiplier = scale_multiplier(scale_word.extract(text))
+
+        # "hundred" can belong to the coefficient in "five hundred thousand".
+        if multiplier is None or multiplier == 100:
+            continue
+
+        coefficient_span = TextSpan(
+            words[start].start,
+            words[scale_index - 1].end,
+        )
+
+        value = parse_cardinal_value(coefficient_span.extract(text))
+
+        if value is None or not 0 < value < 1_000:
+            return None
+
+        span = TextSpan(words[start].start, scale_word.end)
+
+        candidate = ParsedComponent(
+            part=NumberComponent(span, Decimal(value), multiplier),
+            sign=None,
+            currency=None,
+            has_decimal=False,
+            coefficient_form="spelled_out",
+        )
+
+        return candidate, scale_index + 1
+
+    return None
+
+
 def _parse_spelled_remainder(
     text: str,
     words: tuple[TextSpan, ...],
@@ -417,15 +464,12 @@ def parse_scale_group(
     index = start
 
     while index + 1 < len(words):
-
-        # Only allow spaces and tabs between consecutive components.
         if group:
             gap = text[group[-1].part.span.end:words[index].start]
 
             if not re.fullmatch(r"[ \t]+", gap):
                 break
 
-        # Examine the next coefficient and scale together.
         pair = TextSpan(
             words[index].start,
             words[index + 1].end,
@@ -433,19 +477,33 @@ def parse_scale_group(
 
         candidate = parse_digit_component(text, pair)
 
-        if candidate is None or candidate.is_unscaled:
-            break
+        if candidate is not None and not candidate.is_unscaled:
+            next_index = index + 2
 
-        # Defer unsupported consecutive multiplicative scale words.
-        if _scale_follows(text, words, index + 1):
+        else:
+            # The first component must still be digit-based.
+            if not group:
+                break
+
+            parsed = _parse_spelled_scaled_component(
+                text,
+                words,
+                index,
+            )
+
+            if parsed is None:
+                break
+
+            candidate, next_index = parsed
+
+        if _scale_follows(text, words, next_index - 1):
             break
 
         if group and not can_follow_component(group[-1], candidate):
             break
 
-        # Only consume the component after successful validation.
         group.append(candidate)
-        index += 2
+        index = next_index
 
     if not group:
         return None
