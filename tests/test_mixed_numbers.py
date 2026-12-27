@@ -1363,6 +1363,182 @@ class TestDescendingScaleGroups(TestCase):
             "4 thousand",
         )
 
+    def test_multiple_form_changes(self):
+        for text, expected in (
+            (
+                "2 billion three million 500 thousand and twenty",
+                "2003500020",
+            ),
+            (
+                "two billion 300 million five thousand and 40",
+                "2300005040",
+            ),
+            (
+                "1 billion two hundred million 350 thousand and five",
+                "1200350005",
+            ),
+        ):
+            with self.subTest(text=text):
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(number.form_changes, 3)
+                self.assertEqual(number.as_expression().form, "mixed")
+                self.assertEqual(index, len(extract_word_spans(text)))
+
+    def test_four_coefficient_switches(self):
+        text = "2 billion three million 500 thousand six hundred and 70"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2003500670"))
+        self.assertEqual(number.form_changes, 4)
+        self.assertEqual(
+            number.coefficient_forms,
+            (
+                "digits",
+                "spelled_out",
+                "digits",
+                "spelled_out",
+                "digits",
+            ),
+        )
+
+    def test_adjacent_equal_forms(self):
+        text = "2 billion 300 million five thousand and twenty"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(
+            number.coefficient_forms,
+            ("digits", "digits", "spelled_out", "spelled_out"),
+        )
+        self.assertEqual(number.form_changes, 1)
+
+    def test_digit_coefficients_only(self):
+        number, _ = self.read_group(
+            "3 million 500 thousand and 20"
+        )
+
+        self.assertEqual(number.form_changes, 0)
+        self.assertEqual(number.as_expression().form, "mixed")
+
+    def test_case_and_hyphen_preservation(self):
+        text = "3 MILLION Twenty-Five Thousand and 60"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("3025060"))
+        self.assertEqual(
+            number.component_texts(text),
+            ("3 MILLION", "Twenty-Five Thousand", "60"),
+        )
+
+    def test_exact_component_separators(self):
+        text = "3 million\tfive thousand  AND\t20"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(
+            number.separators(text),
+            ("\t", "  AND\t"),
+        )
+        self.assertEqual(number.span.extract(text), text)
+
+    def test_internal_and_stays_in_coefficient(self):
+        text = "2 million five hundred and twenty thousand and 30"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2520030"))
+        self.assertEqual(
+            number.component_texts(text),
+            (
+                "2 million",
+                "five hundred and twenty thousand",
+                "30",
+            ),
+        )
+        self.assertEqual(number.separators(text), (" ", " and "))
+
+    def test_signed_currency_components(self):
+        text = "-S$2 million five hundred thousand and 25"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("-2500025"))
+        self.assertEqual(number.currency, "S$")
+        self.assertEqual(number.components[0].sign, "-")
+        self.assertEqual(
+            number.component_texts(text)[0],
+            "-S$2 million",
+        )
+        self.assertEqual(number.form_changes, 2)
+
+    def test_simple_scale_keeps_decimal_format(self):
+        text = "2.50 million"
+
+        simple = parse_digit_scale(text)
+
+        if simple is None:
+            self.fail("Expected a digit-based scaled number")
+
+        grouped, _ = self.read_group(text)
+
+        self.assertEqual(simple.components, grouped.components)
+        self.assertEqual(simple.component_texts(text), (text,))
+        self.assertTrue(simple.has_decimal)
+        self.assertEqual(simple.separators(text), ())
+        self.assertEqual(simple.form_changes, 0)
+
+    def test_rebuild_expression_inside_passage(self):
+        text = "About two billion  300 million\tfive thousand and 40 people."
+
+        number, index = self.read_group(text, 1)
+
+        parts = number.component_texts(text)
+        rebuilt = parts[0]
+
+        for gap, part in zip(number.separators(text), parts[1:]):
+            rebuilt += gap + part
+
+        self.assertEqual(
+            rebuilt,
+            "two billion  300 million\tfive thousand and 40",
+        )
+        self.assertEqual(rebuilt, number.span.extract(text))
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "people",
+        )
+
+    def test_rejected_scale_excluded_from_components(self):
+        text = "three million 500 thousand two million"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(
+            number.component_texts(text),
+            ("three million", "500 thousand"),
+        )
+        self.assertEqual(number.form_changes, 1)
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "two",
+        )
+
+    def test_same_value_different_formatting(self):
+        first, _ = self.read_group(
+            "3 million five thousand and 20"
+        )
+        second, _ = self.read_group(
+            "three million 5 thousand and 20"
+        )
+
+        self.assertEqual(first.value, second.value)
+        self.assertEqual(first.form_changes, 2)
+        self.assertEqual(second.form_changes, 1)
+
 
 class TestComponentGroupForm(TestCase):
 
