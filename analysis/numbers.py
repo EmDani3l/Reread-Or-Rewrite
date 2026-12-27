@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal
 
 from .normalisation import normalise_word
@@ -33,6 +34,28 @@ def classify_digit_expression(text: str, span: TextSpan) -> NumberExpression | N
         return NumberExpression(span, "digits", kind="decimal")
     return NumberExpression(span, "digits", kind="integer")
 
+def parse_digit_parts(
+    text: str,
+    span: TextSpan,
+) -> tuple[Decimal, str | None, bool] | None:
+    """Return the signed value, currency and percentage flag of one valid number."""
+
+    number = classify_digit_expression(text, span)
+
+    if number is None:
+        return None
+
+    raw = span.extract(text)
+
+    match = re.search(CURRENCY_PREFIX, raw)
+    currency = match.group() if match else None
+
+    if currency is not None:
+        raw = raw.replace(currency, "", 1)
+
+    value = Decimal(raw.replace(",", "").removesuffix("%"))
+
+    return value, currency, number.kind == "percentage"
 
 def find_digit_expressions(text: str) -> tuple[NumberExpression, ...]:
     """Collect digit expressions in order, including repeated occurrences."""
