@@ -322,3 +322,43 @@ def find_spelled_out_expressions(text: str) -> tuple[NumberExpression, ...]:
             index = end
 
     return tuple(numbers)
+
+
+def parse_cardinal_value(text: str) -> int | None:
+    """Evaluate one complete English cardinal accepted by the existing scanner."""
+
+    matches = find_spelled_out_expressions(text)
+
+    # Require exactly one expression covering the complete input.
+    if len(matches) != 1 or matches[0].span != TextSpan(0, len(text)):
+        return None
+
+    total = 0
+    chunk = 0
+
+    for word in extract_word_spans(text):
+        part = _classify_number_part(word.extract(text))
+
+        if part is None:
+            return None
+
+        if part.category == "connector":
+            continue
+
+        if part.category == "article":
+            chunk = 1
+
+        elif part.value is None:
+            return None
+
+        elif part.category == "hundred":
+            chunk *= 100
+
+        elif part.category == "scale":
+            total += chunk * part.value
+            chunk = 0
+
+        else:
+            chunk += part.value
+
+    return total + chunk
