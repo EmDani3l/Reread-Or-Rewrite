@@ -1,11 +1,11 @@
 """Resolved endpoints and ranges containing mixed numerical expressions."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Literal, get_args
 
-from .mixed_numbers import ParsedComponent
+from .mixed_numbers import ParsedComponent, parse_digit_component
 from .passage import SpecialNumberExpression, TextSpan
 from .words import CURRENCY_PREFIX
 
@@ -245,3 +245,82 @@ class MixedNumberRange:
             format_type=self.format_type,
             excluded_spans=self.excluded_spans,
         )
+
+
+def _endpoint_span(
+    text: str,
+    span: TextSpan | None = None,
+) -> TextSpan | None:
+    """Validate the candidate and trim only surrounding spaces and tabs."""
+
+    if span is None:
+        start, end = 0, len(text)
+    else:
+        start, end = span.start, span.end
+
+        if not 0 <= start < end <= len(text):
+            raise ValueError(
+                "Endpoint span must cover part of the original text."
+            )
+
+    while start < end and text[start] in " \t":
+        start += 1
+
+    while end > start and text[end - 1] in " \t":
+        end -= 1
+
+    if start == end:
+        return None
+
+    if (
+        text.find("\n", start, end) != -1
+        or text.find("\r", start, end) != -1
+    ):
+        return None
+
+    return TextSpan(start, end)
+
+
+def _parse_digit_endpoint(
+    text: str,
+    span: TextSpan | None = None,
+) -> RangeEndpoint | None:
+    """Parse one unscaled digit endpoint and preserve its original offsets."""
+
+    original = _endpoint_span(text, span)
+
+    if original is None:
+        return None
+
+    fragment = original.extract(text)
+    parsed = parse_digit_component(fragment)
+
+    if parsed is None or not parsed.is_unscaled:
+        return None
+
+    if parsed.part.span != TextSpan(0, len(fragment)):
+        return None
+
+    # The digit parser stores the magnitude and sign separately.
+    value = parsed.part.coefficient
+
+    if parsed.sign == "-":
+        value = value.copy_negate()
+
+    # A single digit component covers the whole trimmed endpoint.
+    component = replace(
+        parsed,
+        part=replace(
+            parsed.part,
+            span=original,
+        ),
+    )
+
+    return RangeEndpoint(
+        span=original,
+        value=value,
+        form="digits",
+        currency=component.currency,
+        has_decimal=component.has_decimal,
+        components=(component,),
+    )
