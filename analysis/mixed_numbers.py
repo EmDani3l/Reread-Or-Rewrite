@@ -298,14 +298,19 @@ def _scale_follows(
     )
 
 
+_DIGIT_AFTER_HUNDRED = re.compile(
+    r"[ \t]+(?:and[ \t]+)?\d",
+    re.IGNORECASE,
+)
+
+
 def _parse_spelled_scaled_component(
     text: str,
     words: tuple[TextSpan, ...],
     start: int,
 ) -> tuple[ParsedComponent, int] | None:
-    """Read a spelled-out coefficient followed by thousand, million or billion."""
+    """Read a spelled-out scaled component, including hundreds before digits."""
 
-    # Up to five coefficient words, followed by one scale word.
     for scale_index in range(start + 1, min(start + 6, len(words))):
         scale_word = words[scale_index]
         gap = text[words[scale_index - 1].end:scale_word.start]
@@ -315,24 +320,45 @@ def _parse_spelled_scaled_component(
 
         multiplier = scale_multiplier(scale_word.extract(text))
 
-        # "hundred" can belong to the coefficient in "five hundred thousand".
-        if multiplier is None or multiplier == 100:
+        if multiplier is None:
             continue
-
-        coefficient_span = TextSpan(
-            words[start].start,
-            words[scale_index - 1].end,
-        )
-
-        value = parse_cardinal_value(coefficient_span.extract(text))
-
-        if value is None or not 0 < value < 1_000:
-            return None
 
         span = TextSpan(words[start].start, scale_word.end)
 
+        if multiplier == 100:
+            # Keep looking in expressions such as "two hundred thousand".
+            if not _DIGIT_AFTER_HUNDRED.match(text, scale_word.end):
+                continue
+
+            if scale_index != start + 1:
+                return None
+
+            value = parse_cardinal_value(span.extract(text))
+
+            if value is None or not 100 <= value <= 900 or value % 100:
+                return None
+
+            coefficient = value // 100
+
+        else:
+            coefficient_span = TextSpan(
+                words[start].start,
+                words[scale_index - 1].end,
+            )
+
+            coefficient = parse_cardinal_value(
+                coefficient_span.extract(text)
+            )
+
+            if coefficient is None or not 0 < coefficient < 1_000:
+                return None
+
         candidate = ParsedComponent(
-            part=NumberComponent(span, Decimal(value), multiplier),
+            part=NumberComponent(
+                span,
+                Decimal(coefficient),
+                multiplier,
+            ),
             sign=None,
             currency=None,
             has_decimal=False,
@@ -481,10 +507,6 @@ def parse_scale_group(
             next_index = index + 2
 
         else:
-            # The first component must still be digit-based.
-            if not group:
-                break
-
             parsed = _parse_spelled_scaled_component(
                 text,
                 words,
