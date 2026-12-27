@@ -38,7 +38,7 @@ class NumberExpression:
     """One number may cover several written words, e.g. 'forty three'."""
 
     span: TextSpan
-    form: Literal["digits", "spelled_out"]
+    form: Literal["digits", "spelled_out", "mixed"]
     kind: Literal["integer", "decimal", "percentage", "currency"] = "integer"
 
 
