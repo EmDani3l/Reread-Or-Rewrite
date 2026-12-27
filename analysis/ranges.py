@@ -3,9 +3,14 @@
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import pairwise
 
-from .numbers import classify_digit_expression
-from .passage import SpecialNumberExpression, TextSpan
+from .numbers import (
+    classify_digit_expression,
+    find_digit_expressions,
+    find_spelled_out_expressions,
+)
+from .passage import NumberExpression, SpecialNumberExpression, TextSpan
 from .references import References
 from .words import CURRENCY_PREFIX, extract_word_spans
 
@@ -184,6 +189,128 @@ def find_dash_ranges(
                 span=span,
                 kind="ambiguous" if ambiguous else "range",
                 format_type="range_or_subtraction" if ambiguous else "dash_range",
+                excluded_spans=(left.span, right.span),
+            )
+        )
+
+    return tuple(results)
+
+
+def _range_prefixes(
+    text: str,
+    refs: References | None,
+) -> dict[int, TextSpan]:
+    """Map the start of the next word to a preceding 'from' or 'between'."""
+
+    prefixes: dict[int, TextSpan] = {}
+
+    for word, following in pairwise(extract_word_spans(text, refs)):
+        if word.extract(text).casefold() not in {"from", "between"}:
+            continue
+
+        if re.fullmatch(r"[ \t]+", text[word.end:following.start]):
+            prefixes[following.start] = word
+
+    return prefixes
+
+
+def _connector_units_match(
+    text: str,
+    left: NumberExpression,
+    right: NumberExpression,
+) -> bool:
+    """Treat spelled-out cardinals as endpoints without a written unit."""
+
+    if left.form == "spelled_out":
+        return right.kind != "currency"
+
+    if right.form == "spelled_out":
+        return left.kind != "percentage"
+
+    first = parse_digit_endpoint(text, left.span)
+    second = parse_digit_endpoint(text, right.span)
+
+    if first is None or second is None:
+        return False
+
+    return compatible_digit_units(first, second)
+
+
+def find_connector_ranges(
+    text: str,
+    refs: References | None = None,
+) -> tuple[SpecialNumberExpression, ...]:
+    """Recognise 'A to B', 'from A to B' and 'between A and B'."""
+
+    numbers = sorted(
+        (*find_digit_expressions(text), *find_spelled_out_expressions(text)),
+        key=lambda number: number.span.start,
+    )
+
+    if len(numbers) < 2:
+        return ()
+
+    prefixes = _range_prefixes(text, refs)
+
+    results: list[SpecialNumberExpression] = []
+
+    for left, right in pairwise(numbers):
+
+        # Prevent a previously accepted endpoint from being reused.
+        if results and left.span.start < results[-1].span.end:
+            continue
+
+        # Examine the text between the two numerical expressions.
+        gap = text[left.span.end:right.span.start]
+
+        match = re.fullmatch(
+            r"[ \t]+(to|and)[ \t]+",
+            gap,
+            re.IGNORECASE,
+        )
+
+        if match is None:
+            continue
+
+        connector = match[1].casefold()
+
+        # Retrieve any prefix immediately before the first endpoint.
+        prefix = prefixes.get(left.span.start)
+        label = prefix.extract(text).casefold() if prefix else ""
+
+        # Check that the prefix and connector form a supported construction.
+        if label == "between" and connector == "and":
+            format_type = "between_and"
+
+        elif label == "from" and connector == "to":
+            format_type = "from_to"
+
+        elif not label and connector == "to":
+            format_type = "to"
+
+        else:
+            continue
+
+        # Include the prefix in the complete expression when present.
+        start = prefix.start if prefix else left.span.start
+
+        span = TextSpan(start, right.span.end)
+
+        # Reject arithmetic and partial numerical expressions.
+        if _blocked_side(text, start, -1) or _blocked_side(
+            text, span.end - 1, 1
+        ):
+            continue
+
+        # Ensure the endpoints have compatible units.
+        if not _connector_units_match(text, left, right):
+            continue
+
+        results.append(
+            SpecialNumberExpression(
+                span=span,
+                kind="range",
+                format_type=format_type,
                 excluded_spans=(left.span, right.span),
             )
         )
