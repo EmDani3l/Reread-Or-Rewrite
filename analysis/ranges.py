@@ -1,6 +1,7 @@
 """Digit endpoints for numerical ranges."""
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from itertools import pairwise
@@ -11,7 +12,12 @@ from .numbers import (
     find_spelled_out_expressions,
 )
 from .passage import NumberExpression, SpecialNumberExpression, TextSpan
-from .references import References
+from .references import References, find_references
+from .special_numbers import (
+    find_dates,
+    find_fractions_and_ratios,
+    find_times,
+)
 from .words import CURRENCY_PREFIX, extract_word_spans
 
 
@@ -236,11 +242,11 @@ def _connector_units_match(
     return compatible_digit_units(first, second)
 
 
-def find_connector_ranges(
+def _connector_candidates(
     text: str,
     refs: References | None = None,
 ) -> tuple[SpecialNumberExpression, ...]:
-    """Recognise 'A to B', 'from A to B' and 'between A and B'."""
+    """Generate written range candidates before overlap resolution."""
 
     numbers = sorted(
         (*find_digit_expressions(text), *find_spelled_out_expressions(text)),
@@ -255,10 +261,6 @@ def find_connector_ranges(
     results: list[SpecialNumberExpression] = []
 
     for left, right in pairwise(numbers):
-
-        # Prevent a previously accepted endpoint from being reused.
-        if results and left.span.start < results[-1].span.end:
-            continue
 
         # Examine the text between the two numerical expressions.
         gap = text[left.span.end:right.span.start]
@@ -316,3 +318,82 @@ def find_connector_ranges(
         )
 
     return tuple(results)
+
+
+def _select_ranges(
+    candidates: Iterable[SpecialNumberExpression],
+    protected: Iterable[TextSpan] = (),
+) -> tuple[SpecialNumberExpression, ...]:
+    """Keep the first valid range at each position, preferring longer matches."""
+
+    ordered = sorted(
+        candidates,
+        key=lambda item: (
+            item.span.start,
+            -item.span.end,
+            item.kind == "ambiguous",
+        ),
+    )
+
+    barriers = iter(sorted(protected, key=lambda span: span.start))
+    current = next(barriers, None)
+
+    results: list[SpecialNumberExpression] = []
+
+    for candidate in ordered:
+        span = candidate.span
+
+        # Finished protected spans cannot affect this or any later candidate.
+        while current is not None and current.end <= span.start:
+            current = next(barriers, None)
+
+        # Reject candidates overlapping a protected expression.
+        if current is not None and current.start < span.end:
+            continue
+
+        # Reject candidates overlapping a previously accepted range.
+        if results and span.start < results[-1].span.end:
+            continue
+
+        results.append(candidate)
+
+    return tuple(results)
+
+
+def find_connector_ranges(
+    text: str,
+    refs: References | None = None,
+) -> tuple[SpecialNumberExpression, ...]:
+    """Return non-overlapping written ranges in source order."""
+
+    return _select_ranges(_connector_candidates(text, refs))
+
+
+def find_ranges(
+    text: str,
+    refs: References | None = None,
+) -> tuple[SpecialNumberExpression, ...]:
+    """Return ranges and ambiguous dash expressions, respecting earlier recognisers."""
+
+    if refs is None:
+        refs = find_references(text)
+
+    # Collect both types of range candidates.
+    candidates = (
+        *find_dash_ranges(text, refs),
+        *_connector_candidates(text, refs),
+    )
+
+    if not candidates:
+        return ()
+
+    # Protect URLs and email addresses.
+    protected = [*refs.urls, *refs.emails]
+
+    # Protect previously recognised special numerical expressions.
+    for recognise in (find_dates, find_times, find_fractions_and_ratios):
+        protected.extend(
+            item.span for item in recognise(text, refs=refs)
+        )
+
+    return _select_ranges(candidates, protected)
