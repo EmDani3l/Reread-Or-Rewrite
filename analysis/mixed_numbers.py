@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from collections.abc import Sequence
 from typing import Literal
 
-from .numbers import parse_digit_parts
+from .numbers import parse_cardinal_value, parse_digit_parts
 from .passage import NumberExpression, TextSpan
 from .words import CURRENCY_PREFIX
 
@@ -297,28 +297,66 @@ def _scale_follows(
         and scale_multiplier(following.extract(text)) is not None
     )
 
+def _parse_spelled_remainder(
+    text: str,
+    words: tuple[TextSpan, ...],
+    start: int,
+) -> tuple[ParsedComponent, int] | None:
+    """Read the longest complete cardinal below 1,000 at this word index."""
+
+    # The longest supported form is "nine hundred and ninety nine".
+    stop = start + 1
+
+    while stop < min(start + 5, len(words)):
+        gap = text[words[stop - 1].end:words[stop].start]
+
+        if not re.fullmatch(r"[ \t]+", gap):
+            break
+
+        stop += 1
+
+    for end in range(stop, start, -1):
+        span = TextSpan(words[start].start, words[end - 1].end)
+        value = parse_cardinal_value(span.extract(text))
+
+        if value is None:
+            continue
+
+        # Never shorten an out-of-range cardinal to force a match.
+        if not 0 < value < 1_000:
+            return None
+
+        candidate = ParsedComponent(
+            part=NumberComponent(span, Decimal(value)),
+            sign=None,
+            currency=None,
+            has_decimal=False,
+            coefficient_form="spelled_out",
+        )
+
+        return candidate, end
+
+    return None
+
+
 def _parse_remainder(
     text: str,
     words: tuple[TextSpan, ...],
     index: int,
     previous: ParsedComponent,
 ) -> tuple[ParsedComponent, int] | None:
-    """Read one final unscaled number, optionally preceded by 'and'."""
+    """Read one final digit-based or spelled-out remainder."""
 
-    if index >= len(words):
+    if index >= len(words) or previous.has_decimal or previous.is_unscaled:
         return None
 
-    # Check whether the remainder has an internal connector.
     has_and = words[index].extract(text).casefold() == "and"
-
     number_index = index + 1 if has_and else index
 
     if number_index >= len(words):
         return None
 
     word = words[number_index]
-
-    # Only allow spaces, tabs and a valid internal 'and'.
     gap = text[previous.part.span.end:word.start]
 
     pattern = r"[ \t]+and[ \t]+" if has_and else r"[ \t]+"
@@ -326,29 +364,29 @@ def _parse_remainder(
     if not re.fullmatch(pattern, gap, re.IGNORECASE):
         return None
 
-    # Leave a rejected scaled pair intact for the next group.
-    if _scale_follows(text, words, number_index):
-        return None
-
-    # Reject partial fractions, times, ranges and other expressions.
-    if _REMAINDER_SUFFIX.match(text, word.end):
-        return None
-
-    next_index = number_index + 1
-
-    # Validate the unscaled numerical component.
     candidate = parse_digit_component(text, word)
 
-    if candidate is None or not candidate.is_unscaled:
+    if candidate is not None:
+        next_index = number_index + 1
+    else:
+        parsed = _parse_spelled_remainder(text, words, number_index)
+
+        if parsed is None:
+            return None
+
+        candidate, next_index = parsed
+
+    # Check boundaries after the whole candidate, including multi-word ones.
+    if _scale_follows(text, words, next_index - 1):
         return None
 
-    if not can_follow_component(previous, candidate):
+    if _REMAINDER_SUFFIX.match(text, candidate.part.span.end):
         return None
 
-    # After 'and', accept only a written integer from 1 to 99.
-    if has_and and (
-        candidate.has_decimal or candidate.part.coefficient >= 100
-    ):
+    if not candidate.is_unscaled or not can_follow_component(previous, candidate):
+        return None
+
+    if has_and and (candidate.has_decimal or candidate.part.coefficient >= 100):
         return None
 
     return candidate, next_index
