@@ -237,13 +237,70 @@ def parse_digit_scale(
         has_decimal=parsed.has_decimal,
     )
 
+def _parse_remainder(
+    text: str,
+    words: tuple[TextSpan, ...],
+    index: int,
+    previous: ParsedComponent,
+) -> tuple[ParsedComponent, int] | None:
+    """Read one final unscaled number, optionally preceded by 'and'."""
+
+    if index >= len(words):
+        return None
+
+    # Check whether the remainder has an internal connector.
+    has_and = words[index].extract(text).casefold() == "and"
+
+    number_index = index + 1 if has_and else index
+
+    if number_index >= len(words):
+        return None
+
+    word = words[number_index]
+
+    # Only allow spaces, tabs and a valid internal 'and'.
+    gap = text[previous.part.span.end:word.start]
+
+    pattern = r"[ \t]+and[ \t]+" if has_and else r"[ \t]+"
+
+    if not re.fullmatch(pattern, gap, re.IGNORECASE):
+        return None
+
+    # Leave a rejected scaled pair intact for the next group.
+    next_index = number_index + 1
+
+    if next_index < len(words):
+        following = words[next_index]
+
+        if (
+            re.fullmatch(r"[ \t]+", text[word.end:following.start])
+            and scale_multiplier(following.extract(text)) is not None
+        ):
+            return None
+
+    # Validate the unscaled numerical component.
+    candidate = parse_digit_component(text, word)
+
+    if candidate is None or not candidate.is_unscaled:
+        return None
+
+    if not can_follow_component(previous, candidate):
+        return None
+
+    # After 'and', accept only a written integer from 1 to 99.
+    if has_and and (
+        candidate.has_decimal or candidate.part.coefficient >= 100
+    ):
+        return None
+
+    return candidate, next_index
 
 def parse_scale_group(
     text: str,
     words: tuple[TextSpan, ...],
     start: int = 0,
 ) -> tuple[MixedNumber, int] | None:
-    """Read the longest valid sequence of scaled pairs at a word index."""
+    """Read descending scaled pairs and at most one final remainder."""
 
     if start < 0 or start >= len(words):
         return None
@@ -281,6 +338,18 @@ def parse_scale_group(
 
     if not group:
         return None
+
+    # Attempt to consume one final unscaled remainder.
+    remainder = _parse_remainder(
+        text,
+        words,
+        index,
+        group[-1],
+    )
+
+    if remainder is not None:
+        candidate, index = remainder
+        group.append(candidate)
 
     first = group[0]
 
