@@ -4,11 +4,13 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from collections.abc import Sequence
+from collections.abc import Iterator
 from typing import Literal
 
 from .numbers import parse_cardinal_value, parse_digit_parts
 from .passage import NumberExpression, TextSpan
 from .words import CURRENCY_PREFIX, extract_word_spans
+from .references import find_references
 
 
 _SCALES = {
@@ -725,33 +727,100 @@ def parse_scale_group(
 
     return number, index
 
+def _merge_excluded_spans(
+    text: str,
+    spans: tuple[TextSpan, ...],
+) -> tuple[TextSpan, ...]:
+    """Validate, sort and merge overlapping or adjacent exclusions."""
+
+    merged: list[TextSpan] = []
+
+    for span in sorted(spans, key=lambda item: item.start):
+        if not 0 <= span.start < span.end <= len(text):
+            raise ValueError(
+                "Excluded spans must cover part of the original text."
+            )
+
+        if merged and span.start <= merged[-1].end:
+            previous = merged[-1]
+
+            merged[-1] = TextSpan(
+                previous.start,
+                max(previous.end, span.end),
+            )
+        else:
+            merged.append(span)
+
+    return tuple(merged)
+
+
+def _unprotected_word_groups(
+    words: tuple[TextSpan, ...],
+    exclusions: tuple[TextSpan, ...],
+) -> Iterator[tuple[TextSpan, ...]]:
+    """Yield consecutive words between sorted, merged exclusions."""
+
+    index = 0
+
+    for blocked in exclusions:
+        start = index
+
+        # Keep words that end at or before this exclusion.
+        while (
+            index < len(words)
+            and words[index].end <= blocked.start
+        ):
+            index += 1
+
+        if start < index:
+            yield words[start:index]
+
+        # Skip any word touched by the exclusion, even partially.
+        while (
+            index < len(words)
+            and words[index].start < blocked.end
+        ):
+            index += 1
+
+    # Include any remaining words after the final exclusion.
+    if index < len(words):
+        yield words[index:]
+
 
 def find_mixed_numbers(
     text: str,
     words: tuple[TextSpan, ...] | None = None,
+    excluded_spans: tuple[TextSpan, ...] = (),
 ) -> tuple[MixedNumber, ...]:
-    """Find non-overlapping mixed numbers in their original reading order.
+    """Find mixed numbers outside references and supplied exclusions.
 
-    If supplied, words must contain spans from the same unmodified text.
+    All word spans and exclusions must refer to the original text.
     """
 
+    refs = find_references(text)
+
     if words is None:
-        words = extract_word_spans(text)
+        words = extract_word_spans(text, refs)
+
+    exclusions = _merge_excluded_spans(
+        text,
+        refs.urls + refs.emails + excluded_spans,
+    )
 
     results: list[MixedNumber] = []
-    index = 0
 
-    # Every mixed expression needs at least a coefficient and a scale.
-    while index + 1 < len(words):
-        parsed = parse_scale_group(text, words, index)
+    for group in _unprotected_word_groups(words, exclusions):
+        index = 0
 
-        if parsed is None:
-            index += 1
-            continue
+        while index + 1 < len(group):
+            parsed = parse_scale_group(text, group, index)
 
-        number, next_index = parsed
+            if parsed is None:
+                index += 1
+                continue
 
-        results.append(number)
-        index = next_index
+            number, index = parsed
+
+            results.append(number)
 
     return tuple(results)
