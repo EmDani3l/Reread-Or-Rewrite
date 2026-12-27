@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Literal, get_args
 
 from .mixed_numbers import (
@@ -540,3 +540,191 @@ def parse_range_endpoint(
 
     # Remaining supported candidates must be mixed expressions.
     return _parse_mixed_endpoint(text, span)
+
+
+@dataclass(frozen=True)
+class EndpointResolution:
+    """The outcome of resolving two mixed range endpoints."""
+
+    first: RangeEndpoint
+    second: RangeEndpoint
+    reason: str | None = None
+
+    @property
+    def status(self) -> Literal["resolved", "ambiguous"]:
+        return "resolved" if self.reason is None else "ambiguous"
+
+
+def _has_written_scale(endpoint: RangeEndpoint) -> bool:
+    """Check for a single explicit scale or scaled numerical components."""
+    return endpoint.scale is not None or any(
+        not component.is_unscaled
+        for component in endpoint.components
+    )
+
+
+def _resolve_endpoint_scales(
+    first: RangeEndpoint,
+    second: RangeEndpoint,
+    *,
+    is_dash: bool,
+) -> EndpointResolution:
+    """Resolve a pair already known to contain at least one written scale."""
+
+    # Independently scaled endpoints retain their original values.
+    if _has_written_scale(first):
+        if not _has_written_scale(second):
+            return EndpointResolution(
+                first,
+                second,
+                "reverse_scale_inheritance",
+            )
+
+        if is_dash and first.value >= second.value:
+            return EndpointResolution(
+                first,
+                second,
+                "non_ascending_dash",
+            )
+
+        return EndpointResolution(first, second)
+
+    # The first endpoint requires scale inheritance.
+    scale = second.scale
+
+    if (
+        scale is None
+        or len(first.components) != 1
+        or len(second.components) != 1
+    ):
+        return EndpointResolution(
+            first,
+            second,
+            "complex_scale_inheritance",
+        )
+
+    # Both coefficients must have magnitudes below 1,000.
+    right_coefficient = second.components[0].part.coefficient
+
+    if (
+        first.value.copy_abs() >= 1_000
+        or right_coefficient.copy_abs() >= 1_000
+    ):
+        return EndpointResolution(
+            first,
+            second,
+            "coefficient_too_large",
+        )
+
+    # Reserve sufficient precision for exact scale multiplication.
+    with localcontext() as context:
+        context.prec = max(
+            context.prec,
+            len(first.value.as_tuple().digits) + len(str(scale)),
+        )
+
+        value = first.value * scale
+
+    # Inherited scales must produce a strictly ascending range.
+    if value >= second.value:
+        return EndpointResolution(
+            first,
+            second,
+            "non_ascending_inheritance",
+        )
+
+    updated = replace(
+        first,
+        value=value,
+        scale=scale,
+        scale_inherited=True,
+    )
+
+    return EndpointResolution(updated, second)
+
+
+def _resolve_endpoint_currencies(
+    first: RangeEndpoint,
+    second: RangeEndpoint,
+) -> EndpointResolution:
+    """Share a symbol only when exactly one endpoint supplies it."""
+
+    # Both endpoints already agree, including when neither has a currency.
+    if first.currency == second.currency:
+        return EndpointResolution(first, second)
+
+    if first.currency is None:
+        first = replace(
+            first,
+            currency=second.currency,
+            currency_inherited=True,
+        )
+
+    elif second.currency is None:
+        second = replace(
+            second,
+            currency=first.currency,
+            currency_inherited=True,
+        )
+
+    else:
+        return EndpointResolution(
+            first,
+            second,
+            "incompatible_currencies",
+        )
+
+    return EndpointResolution(first, second)
+
+
+def resolve_range_endpoints(
+    first: RangeEndpoint,
+    second: RangeEndpoint,
+    *,
+    is_dash: bool = False,
+) -> EndpointResolution | None:
+    """Resolve two freshly parsed endpoints.
+
+    Return None for candidates outside mixed range recognition.
+    Ambiguous results retain both original endpoints.
+    """
+
+    # Prevent repeated scale or currency inheritance.
+    if any(
+        endpoint.scale_inherited or endpoint.currency_inherited
+        for endpoint in (first, second)
+    ):
+        return None
+
+    # Entirely spelled-out ranges belong to ordinary range recognition.
+    if first.form == second.form == "spelled_out":
+        return None
+
+    # At least one endpoint must contain an explicit written scale.
+    if not (
+        _has_written_scale(first)
+        or _has_written_scale(second)
+    ):
+        return None
+
+    # Resolve currency compatibility before attempting scale inheritance.
+    currencies = _resolve_endpoint_currencies(first, second)
+
+    if currencies.reason is not None:
+        return currencies
+
+    result = _resolve_endpoint_scales(
+        currencies.first,
+        currencies.second,
+        is_dash=is_dash,
+    )
+
+    # Discard provisional currency inheritance if scale resolution fails.
+    if result.reason is not None:
+        return EndpointResolution(
+            first,
+            second,
+            result.reason,
+        )
+
+    return result
