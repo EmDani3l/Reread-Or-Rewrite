@@ -6,11 +6,15 @@ from unittest import TestCase
 from analysis.passage import TextSpan
 from analysis.ranges import (
     DigitEndpoint,
+    _connector_candidates,
+    _select_ranges,
     compatible_digit_units,
     find_connector_ranges,
     find_dash_ranges,
+    find_ranges,
     parse_digit_endpoint,
 )
+from analysis.references import find_references
 
 
 class TestDigitEndpoints(TestCase):
@@ -521,4 +525,147 @@ class TestConnectorRanges(TestCase):
         self.assertEqual(
             [r.span.extract(text) for r in results],
             ["From 5 to ten", "between 20 and 30"],
+        )
+
+
+class TestFullPassageRanges(TestCase):
+
+    def check_ranges(self, text: str, expected: list[str]) -> None:
+        """Check recognised expressions and ensure they do not overlap."""
+
+        results = find_ranges(text)
+
+        self.assertEqual(
+            [item.span.extract(text) for item in results],
+            expected,
+        )
+
+        for left, right in zip(results, results[1:]):
+            self.assertLessEqual(
+                left.span.end,
+                right.span.start,
+            )
+
+    def test_empty_and_plain_text(self):
+        for text in (
+            "",
+            "Nothing here.",
+            "Only 42 students attended.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(find_ranges(text), ())
+
+    def test_mixed_formats_in_source_order(self):
+        self.check_ranges(
+            "From five to ten, then 20–30 and between 40 and 50.",
+            ["From five to ten", "20–30", "between 40 and 50"],
+        )
+
+    def test_repeated_ranges_retain_positions(self):
+        text = "10–20 and 10–20"
+
+        self.assertEqual(
+            [item.span for item in find_ranges(text)],
+            [TextSpan(0, 5), TextSpan(10, 15)],
+        )
+
+    def test_ambiguous_dash_is_preserved(self):
+        result, = find_ranges("Estimate: 40 - 50.")
+
+        self.assertEqual(result.kind, "ambiguous")
+        self.assertEqual(
+            result.format_type,
+            "range_or_subtraction",
+        )
+
+    def test_endpoint_spans_are_unchanged(self):
+        text = "We expect between five and 10 participants."
+
+        result, = find_ranges(text)
+
+        self.assertEqual(
+            result.span.extract(text),
+            "between five and 10",
+        )
+
+        self.assertEqual(
+            tuple(s.extract(text) for s in result.excluded_spans),
+            ("five", "10"),
+        )
+
+    def test_dates_and_times_are_protected(self):
+        self.check_ranges(
+            "On 2026-12-27 at 15:30, read pages 40–50.",
+            ["40–50"],
+        )
+
+    def test_no_partial_range_before_am_pm(self):
+        self.check_ranges(
+            "From 6 to 9 PM, read pages 40–50.",
+            ["40–50"],
+        )
+
+    def test_fractions_and_ratios_are_protected(self):
+        self.check_ranges(
+            "Use 1/2 to 3/4 and 2:3 to 4:5, then 60–70.",
+            ["60–70"],
+        )
+
+    def test_references_and_precomputed_refs(self):
+        text = "See https://example.com/10-20 or 30-40@example.org, then 50–60."
+
+        self.check_ranges(text, ["50–60"])
+
+        self.assertEqual(
+            find_ranges(text, find_references(text)),
+            find_ranges(text),
+        )
+
+    def test_first_pair_wins(self):
+        self.check_ranges(
+            "10 to 20 to 30",
+            ["10 to 20"],
+        )
+
+    def test_protected_first_pair_frees_second(self):
+        text = "10 to 20 to 30"
+
+        results = _select_ranges(
+            _connector_candidates(text),
+            [TextSpan(0, 2)],
+        )
+
+        self.assertEqual(
+            [item.span.extract(text) for item in results],
+            ["20 to 30"],
+        )
+
+    def test_protection_applies_to_entire_range(self):
+        candidates = find_connector_ranges("10 to 20")
+
+        self.assertEqual(
+            _select_ranges(candidates, [TextSpan(3, 5)]),
+            (),
+        )
+
+    def test_touching_boundaries_are_allowed(self):
+        candidates = find_dash_ranges("(10–20)")
+
+        protected = [
+            TextSpan(6, 7),
+            TextSpan(0, 1),
+        ]
+
+        self.assertEqual(
+            _select_ranges(candidates, protected),
+            candidates,
+        )
+
+    def test_longer_match_and_duplicate_resolution(self):
+        short, = find_connector_ranges("10 to two")
+        long, = find_connector_ranges("10 to two hundred")
+
+        self.assertEqual(
+            _select_ranges([short, long, long]),
+            (long,),
         )
