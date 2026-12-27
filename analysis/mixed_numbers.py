@@ -787,6 +787,74 @@ def _unprotected_word_groups(
         yield words[index:]
 
 
+_NUMERIC_JOIN = re.compile(
+    r"[ \t]*[:∶/⁄∕‐‑–—−-][ \t]*"
+)
+
+
+def _is_embedded_start(
+    text: str,
+    words: tuple[TextSpan, ...],
+    index: int,
+) -> bool:
+    """Reject starts inside identifiers, numeric pairs and shared-scale ranges."""
+
+    if index == 0:
+        return False
+
+    previous = words[index - 1]
+    current = words[index]
+
+    gap = text[previous.end:current.start]
+
+    # Avoid restarting inside identifiers such as report_5.
+    if gap == "_":
+        return True
+
+    # Avoid restarting inside version-style expressions such as v2.3.
+    if (
+        gap == "."
+        and text[previous.end - 1].isdigit()
+        and text[current.start].isdigit()
+    ):
+        return True
+
+    # Examples: 1/2 million, 2:3 million and 2–5 million.
+    if _NUMERIC_JOIN.fullmatch(gap):
+        return parse_digit_component(text, previous) is not None
+
+    if index < 2:
+        return False
+
+    left = words[index - 2]
+    connector = text[left.end:current.start]
+
+    # Shared-scale ranges such as "2 to 5 million".
+    if re.fullmatch(
+        r"[ \t]+to[ \t]+",
+        connector,
+        re.IGNORECASE,
+    ):
+        return parse_digit_component(text, left) is not None
+
+    # Shared-scale ranges such as "between 2 and 5 million".
+    if index >= 3 and re.fullmatch(
+        r"[ \t]+and[ \t]+",
+        connector,
+        re.IGNORECASE,
+    ):
+        prefix = text[words[index - 3].start:left.start]
+
+        if re.fullmatch(
+            r"between[ \t]+",
+            prefix,
+            re.IGNORECASE,
+        ):
+            return parse_digit_component(text, left) is not None
+
+    return False
+
+
 def find_mixed_numbers(
     text: str,
     words: tuple[TextSpan, ...] | None = None,
@@ -813,6 +881,10 @@ def find_mixed_numbers(
         index = 0
 
         while index + 1 < len(group):
+            if _is_embedded_start(text, group, index):
+                index += 1
+                continue
+
             parsed = parse_scale_group(text, group, index)
 
             if parsed is None:
