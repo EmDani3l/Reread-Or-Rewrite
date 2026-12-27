@@ -9,6 +9,7 @@ from .mixed_numbers import (
     NumberComponent,
     ParsedComponent,
     parse_digit_component,
+    parse_scale_group,
     scale_multiplier,
 )
 from .numbers import parse_cardinal_value
@@ -460,3 +461,82 @@ def _parse_spelled_endpoint(
         scale=scale,
         components=tuple(components),
     )
+
+
+def _parse_mixed_endpoint(
+    text: str,
+    span: TextSpan | None = None,
+) -> RangeEndpoint | None:
+    """Parse one complete scaled number containing at least one digit."""
+    original = _endpoint_span(text, span)
+
+    if original is None:
+        return None
+
+    fragment = original.extract(text)
+    words = extract_word_spans(fragment)
+
+    if not words:
+        return None
+
+    parsed = parse_scale_group(fragment, words, 0)
+
+    if parsed is None:
+        return None
+
+    number, next_index = parsed
+
+    # Require complete consumption of both words and characters.
+    if next_index != len(words) or number.span != TextSpan(0, len(fragment)):
+        return None
+
+    # Convert each local component span to its position in the passage.
+    components: list[ParsedComponent] = []
+
+    for component in number.components:
+        local = component.part.span
+
+        absolute = TextSpan(
+            original.start + local.start,
+            original.start + local.end,
+        )
+
+        part = replace(component.part, span=absolute)
+        components.append(replace(component, part=part))
+
+    # Only single-component scaled endpoints have an explicit scale.
+    scale = None
+
+    if len(components) == 1 and not components[0].is_unscaled:
+        scale = components[0].part.multiplier
+
+    return RangeEndpoint(
+        span=original,
+        value=number.value,
+        form="mixed",
+        scale=scale,
+        currency=number.currency,
+        has_decimal=number.has_decimal,
+        components=tuple(components),
+    )
+
+
+def parse_range_endpoint(
+    text: str,
+    span: TextSpan | None = None,
+) -> RangeEndpoint | None:
+    """Parse one complete endpoint without inferring a scale or currency."""
+    candidate = text if span is None else span.extract(text)
+
+    # Entirely written endpoints cannot contain digits.
+    if not any(char.isdecimal() for char in candidate):
+        return _parse_spelled_endpoint(text, span)
+
+    # Try an ordinary digit expression first.
+    digits = _parse_digit_endpoint(text, span)
+
+    if digits is not None:
+        return digits
+
+    # Remaining supported candidates must be mixed expressions.
+    return _parse_mixed_endpoint(text, span)
