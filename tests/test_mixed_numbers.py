@@ -669,3 +669,164 @@ class TestDescendingScaleGroups(TestCase):
             number.value,
             Decimal(digits + "001000"),
         )
+
+    def test_direct_remainders(self):
+        for raw, expected in (
+            ("5 thousand 250", "5250"),
+            ("2 hundred 99", "299"),
+            ("1 million 200 thousand 300", "1200300"),
+        ):
+            with self.subTest(raw=raw):
+                number, index = self.read_group(raw)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(number.span.extract(raw), raw)
+                self.assertEqual(index, len(extract_word_spans(raw)))
+
+    def test_and_remainders(self):
+        for raw, expected in (
+            ("2 hundred and 50", "250"),
+            ("3 million and 1", "3000001"),
+            ("5 thousand AND 99", "5099"),
+            ("2 billion 500 million 3 thousand and 25", "2500003025"),
+        ):
+            with self.subTest(raw=raw):
+                number, index = self.read_group(raw)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(number.span.extract(raw), raw)
+                self.assertEqual(index, len(extract_word_spans(raw)))
+
+    def test_connector_offsets_and_spacing(self):
+        text = "About 2 hundred\tAnD  50 people attended."
+
+        number, index = self.read_group(text, 1)
+
+        self.assertEqual(
+            number.span.extract(text),
+            "2 hundred\tAnD  50",
+        )
+
+        self.assertEqual(index, 5)
+
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "people",
+        )
+
+    def test_rejected_and_stays_unread(self):
+        for tail in (
+            "and",
+            "and 0",
+            "and 100",
+            "and 500",
+            "and 2.5",
+            "and 5.0",
+            "and five",
+        ):
+            with self.subTest(tail=tail):
+                text = "3 million " + tail
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(
+                    number.span.extract(text),
+                    "3 million",
+                )
+
+                self.assertEqual(index, 2)
+
+    def test_rejected_scale_keeps_its_coefficient(self):
+        for gap in (" ", " and "):
+            with self.subTest(gap=gap):
+                text = "3 million" + gap + "5 million"
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal("3000000"))
+                self.assertEqual(index, 2)
+
+                second, _ = self.read_group(
+                    text,
+                    3 if gap == " and " else 2,
+                )
+
+                self.assertEqual(
+                    second.value,
+                    Decimal("5000000"),
+                )
+
+    def test_remainder_limits(self):
+        for raw in (
+            "2 hundred 100",
+            "5 thousand 1000",
+            "5 thousand 0",
+            "0 million 5",
+        ):
+            with self.subTest(raw=raw):
+                _, index = self.read_group(raw)
+
+                self.assertEqual(index, 2)
+
+    def test_only_one_remainder(self):
+        text = "5 thousand 250 300"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("5250"))
+        self.assertEqual(index, 3)
+
+    def test_signed_currency_total(self):
+        number, index = self.read_group(
+            "-S$3 million 500 thousand 250"
+        )
+
+        self.assertEqual(number.value, Decimal("-3500250"))
+        self.assertEqual(number.currency, "S$")
+        self.assertEqual(number.as_expression().kind, "currency")
+        self.assertEqual(index, 5)
+
+    def test_direct_decimal_remainder(self):
+        number, index = self.read_group("5 thousand 25.50")
+
+        self.assertEqual(number.value, Decimal("5025.50"))
+        self.assertTrue(number.has_decimal)
+        self.assertEqual(index, 3)
+
+    def test_decimal_scale_ends_group(self):
+        for raw in (
+            "2.0 million 50",
+            "1.5 thousand and 25",
+        ):
+            with self.subTest(raw=raw):
+                _, index = self.read_group(raw)
+
+                self.assertEqual(index, 2)
+
+    def test_reject_extra_units_and_signs(self):
+        for tail in (
+            "+25",
+            "-25",
+            "$25",
+            "25%",
+            "and -5",
+            "and S$5",
+        ):
+            with self.subTest(tail=tail):
+                _, index = self.read_group("2 hundred " + tail)
+
+                self.assertEqual(index, 2)
+
+    def test_remainder_boundaries(self):
+        for gap in (
+            ", ",
+            "\n",
+            ", and ",
+            " and\n",
+            " and, ",
+            " + ",
+        ):
+            with self.subTest(gap=gap):
+                _, index = self.read_group("2 hundred" + gap + "50")
+
+                self.assertEqual(index, 2)
