@@ -8,7 +8,7 @@ from typing import Literal
 
 from .numbers import parse_cardinal_value, parse_digit_parts
 from .passage import NumberExpression, TextSpan
-from .words import CURRENCY_PREFIX
+from .words import CURRENCY_PREFIX, extract_word_spans
 
 
 _SCALES = {
@@ -724,3 +724,34 @@ def parse_scale_group(
     )
 
     return number, index
+
+
+def find_mixed_numbers(
+    text: str,
+    words: tuple[TextSpan, ...] | None = None,
+) -> tuple[MixedNumber, ...]:
+    """Find non-overlapping mixed numbers in their original reading order.
+
+    If supplied, words must contain spans from the same unmodified text.
+    """
+
+    if words is None:
+        words = extract_word_spans(text)
+
+    results: list[MixedNumber] = []
+    index = 0
+
+    # Every mixed expression needs at least a coefficient and a scale.
+    while index + 1 < len(words):
+        parsed = parse_scale_group(text, words, index)
+
+        if parsed is None:
+            index += 1
+            continue
+
+        number, next_index = parsed
+
+        results.append(number)
+        index = next_index
+
+    return tuple(results)
