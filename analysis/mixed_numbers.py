@@ -3,6 +3,8 @@
 import re
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
+from collections.abc import Sequence
+from typing import Literal
 
 from .numbers import parse_digit_parts
 from .passage import NumberExpression, TextSpan
@@ -116,17 +118,44 @@ class MixedNumber:
 
 @dataclass(frozen=True)
 class ParsedComponent:
-    """An unsigned numerical part plus the formatting of its coefficient."""
+    """A numerical component with its original written form and formatting."""
 
     part: NumberComponent
     sign: str | None
     currency: str | None
     has_decimal: bool
+    coefficient_form: Literal["digits", "spelled_out"] = "digits"
 
     @property
     def is_unscaled(self) -> bool:
         return self.part.multiplier == 1
 
+def component_group_form(
+    group: Sequence[ParsedComponent],
+) -> Literal["digits", "spelled_out", "mixed"] | None:
+    """Classify the written form of a group after component validation."""
+
+    if not group:
+        return None
+
+    has_scale = any(
+        not item.is_unscaled
+        for item in group
+    )
+
+    # Without a scale, only a single component is supported.
+    if not has_scale:
+        if len(group) != 1:
+            return None
+
+        return group[0].coefficient_form
+
+    # A written scale combined with any digit coefficient is mixed.
+    if any(item.coefficient_form == "digits" for item in group):
+        return "mixed"
+
+    # Every coefficient and scale was written using words.
+    return "spelled_out"
 
 def parse_digit_component(
     text: str,
@@ -394,6 +423,10 @@ def parse_scale_group(
     if remainder is not None:
         candidate, index = remainder
         group.append(candidate)
+
+    # Entirely spelled-out expressions retain their existing classification.
+    if component_group_form(group) != "mixed":
+        return None
 
     first = group[0]
 
