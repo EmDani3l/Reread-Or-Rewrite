@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 
+from .numbers import parse_digit_parts
 from .passage import NumberExpression, TextSpan
 from .words import CURRENCY_PREFIX
 
@@ -111,3 +112,63 @@ class MixedNumber:
             "mixed",
             kind="integer",
         )
+
+
+def parse_digit_scale(
+    text: str,
+    span: TextSpan | None = None,
+) -> MixedNumber | None:
+    """Parse exactly one digit expression followed by one scale word."""
+
+    if span is None:
+        if not text:
+            return None
+
+        span = TextSpan(0, len(text))
+
+    raw = span.extract(text)
+
+    match = re.fullmatch(
+        r"(?P<number>\S+)[ \t]+(?P<scale>\S+)",
+        raw,
+    )
+
+    if match is None:
+        return None
+
+    # Check whether the second word is a supported numerical scale.
+    multiplier = scale_multiplier(match["scale"])
+
+    if multiplier is None:
+        return None
+
+    # Convert the relative digit positions into original passage positions.
+    digit_span = TextSpan(
+        span.start,
+        span.start + match.end("number"),
+    )
+
+    parts = parse_digit_parts(text, digit_span)
+
+    if parts is None:
+        return None
+
+    value, currency, is_percentage = parts
+
+    # Percentage coefficients are unsupported for mixed expressions.
+    if is_percentage:
+        return None
+
+    # Calculate the unsigned component before restoring its original sign.
+    component = NumberComponent(
+        span,
+        value.copy_abs(),
+        multiplier,
+    )
+
+    return MixedNumber(
+        span=span,
+        value=component.value.copy_sign(value),
+        currency=currency,
+        has_decimal="." in match["number"],
+    )
