@@ -10,7 +10,9 @@ from analysis.mixed_ranges import (
     RangeEndpoint,
     _endpoint_span,
     _parse_digit_endpoint,
+    _parse_mixed_endpoint,
     _parse_spelled_endpoint,
+    parse_range_endpoint,
 )
 from analysis.passage import TextSpan
 
@@ -827,3 +829,262 @@ class TestSpelledRangeEndpoints(TestCase):
     def test_invalid_supplied_span(self):
         with self.assertRaises(ValueError):
             _parse_spelled_endpoint("five", TextSpan(0, 5))
+
+
+class TestRangeEndpointParsing(TestCase):
+    def read_endpoint(
+        self,
+        text: str,
+        span: TextSpan | None = None,
+    ) -> RangeEndpoint:
+        result = parse_range_endpoint(text, span)
+
+        if result is None:
+            self.fail(f"Expected an endpoint for {text!r}, span={span!r}")
+
+        return result
+
+    def test_mixed_single_scales(self):
+        for word, scale in (
+            ("hundred", 100),
+            ("thousand", 1_000),
+            ("million", 1_000_000),
+            ("billion", 1_000_000_000),
+        ):
+            with self.subTest(word=word):
+                text = f"2 {word}"
+                result = self.read_endpoint(text)
+
+                self.assertEqual(result.form, "mixed")
+                self.assertEqual(result.value, Decimal(2 * scale))
+                self.assertEqual(result.scale, scale)
+                self.assertEqual(len(result.components), 1)
+                self.assertEqual(
+                    result.components[0].part.span,
+                    result.span,
+                )
+
+    def test_signed_decimal_currency(self):
+        text = "-$2.50 million"
+        result = self.read_endpoint(text)
+
+        self.assertEqual(result.value, Decimal("-2500000"))
+        self.assertEqual(result.currency, "$")
+        self.assertTrue(result.has_decimal)
+        self.assertEqual(result.components[0].sign, "-")
+        self.assertEqual(
+            result.components[0].part.coefficient,
+            Decimal("2.50"),
+        )
+        self.assertEqual(result.span.extract(text), text)
+
+    def test_multiple_scales(self):
+        result = self.read_endpoint("2 million 500 thousand")
+
+        self.assertEqual(result.value, Decimal(2_500_000))
+        self.assertIsNone(result.scale)
+
+        self.assertEqual(
+            [c.part.multiplier for c in result.components],
+            [1_000_000, 1_000],
+        )
+
+    def test_spelled_out_first_component(self):
+        result = self.read_endpoint("two million 500 thousand")
+
+        self.assertEqual(result.form, "mixed")
+        self.assertEqual(result.value, Decimal(2_500_000))
+
+        self.assertEqual(
+            [c.coefficient_form for c in result.components],
+            ["spelled_out", "digits"],
+        )
+
+    def test_multiple_form_changes(self):
+        text = "2 million five thousand and 20"
+        result = self.read_endpoint(text)
+
+        self.assertEqual(result.value, Decimal(2_005_020))
+        self.assertIsNone(result.scale)
+
+        self.assertEqual(
+            [c.coefficient_form for c in result.components],
+            ["digits", "spelled_out", "digits"],
+        )
+
+        self.assertEqual(
+            [c.part.span.extract(text) for c in result.components],
+            ["2 million", "five thousand", "20"],
+        )
+
+    def test_spelled_out_remainder(self):
+        result = self.read_endpoint("2 thousand and twenty-five")
+
+        self.assertEqual(result.value, Decimal(2_025))
+        self.assertIsNone(result.scale)
+        self.assertEqual(
+            result.components[-1].coefficient_form,
+            "spelled_out",
+        )
+
+    def test_repeated_endpoint_offsets(self):
+        phrase = "2 million 500 thousand"
+        text = f"{phrase} to \t{phrase}  people"
+
+        start = text.rindex(phrase)
+        end = start + len(phrase)
+
+        result = self.read_endpoint(
+            text,
+            TextSpan(start - 2, end + 2),
+        )
+
+        self.assertEqual(result.span, TextSpan(start, end))
+
+        first, second = result.components
+
+        self.assertEqual(
+            first.part.span,
+            TextSpan(start, start + len("2 million")),
+        )
+        self.assertEqual(
+            second.part.span,
+            TextSpan(end - len("500 thousand"), end),
+        )
+
+    def test_connector_outside_the_span(self):
+        text = "from 2 million and 20 to 3 million"
+        span = TextSpan(text.index("2"), text.index(" to "))
+
+        result = self.read_endpoint(text, span)
+
+        self.assertEqual(result.value, Decimal(2_000_020))
+
+        first, second = result.components
+
+        self.assertEqual(
+            text[first.part.span.end:second.part.span.start],
+            " and ",
+        )
+        self.assertEqual(second.part.span.extract(text), "20")
+
+    def test_equivalent_values_keep_distinct_forms(self):
+        for text, form, scale in (
+            ("2,000,000", "digits", None),
+            ("two million", "spelled_out", 1_000_000),
+            ("2 million", "mixed", 1_000_000),
+        ):
+            with self.subTest(text=text):
+                result = self.read_endpoint(text)
+
+                self.assertEqual(result.form, form)
+                self.assertEqual(result.value, Decimal(2_000_000))
+                self.assertEqual(result.scale, scale)
+                self.assertEqual(result.span.extract(text), text)
+
+    def test_mixed_parser_rejects_other_forms(self):
+        for text in (
+            "2",
+            "2.50",
+            "two",
+            "two million",
+            "five hundred",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(_parse_mixed_endpoint(text))
+
+    def test_reject_partial_matches(self):
+        for text in (
+            "about 2 million",
+            "2 million people",
+            "2 million!",
+            "(2 million)",
+            "2 million and",
+            "2 million to 3 million",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_range_endpoint(text))
+
+    def test_reject_invalid_groups_and_special_formats(self):
+        for text in (
+            "2 million 3 million",
+            "2 thousand 5 million",
+            "2 million 3 billion",
+            "2 million%",
+            "1/2",
+            "10:30",
+            "2–5",
+            "25%",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_range_endpoint(text))
+
+    def test_blank_and_multiline_candidates(self):
+        for text in (
+            "",
+            " \t",
+            "2\nmillion",
+            "2\r\nmillion",
+            "two\nmillion",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_range_endpoint(text))
+
+    def test_invalid_spans_raise_value_error(self):
+        for span in (
+            TextSpan(-1, 1),
+            TextSpan(1, 1),
+            TextSpan(0, 10),
+        ):
+            with self.subTest(span=span):
+                with self.assertRaises(ValueError):
+                    parse_range_endpoint("2 million", span)
+
+    def test_neighbouring_endpoint_does_not_supply_metadata(self):
+        text = "2 to $5 million"
+
+        first = self.read_endpoint(text, TextSpan(0, 1))
+
+        second = self.read_endpoint(
+            text,
+            TextSpan(text.index("$"), len(text)),
+        )
+
+        self.assertEqual(first.value, Decimal(2))
+        self.assertIsNone(first.scale)
+        self.assertIsNone(first.currency)
+
+        self.assertEqual(second.scale, 1_000_000)
+        self.assertEqual(second.currency, "$")
+
+        for result in (first, second):
+            self.assertFalse(result.scale_inherited)
+            self.assertFalse(result.currency_inherited)
+
+    def test_parsed_endpoints_fit_range_model(self):
+        text = "2 million to three million"
+        index = text.index("to")
+
+        first = self.read_endpoint(
+            text,
+            TextSpan(0, index),
+        )
+
+        second = self.read_endpoint(
+            text,
+            TextSpan(index + 2, len(text)),
+        )
+
+        result = MixedNumberRange(
+            first=first,
+            second=second,
+            connector_span=TextSpan(index, index + 2),
+            format_type="to",
+        )
+
+        self.assertEqual(result.span.extract(text), text)
+        self.assertEqual(
+            result.excluded_spans,
+            (first.span, second.span),
+        )
+        self.assertEqual(result.as_expression().span, result.span)
