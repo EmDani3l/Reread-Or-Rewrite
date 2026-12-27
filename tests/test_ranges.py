@@ -7,6 +7,7 @@ from analysis.passage import TextSpan
 from analysis.ranges import (
     DigitEndpoint,
     compatible_digit_units,
+    find_dash_ranges,
     parse_digit_endpoint,
 )
 
@@ -141,4 +142,177 @@ class TestDigitEndpoints(TestCase):
                 self.endpoint("20"),
                 self.endpoint("10"),
             )
+        )
+
+
+class TestDashRanges(TestCase):
+
+    def check_range(self, raw: str, left: str, right: str) -> None:
+        """Check a recognised range and both original endpoints."""
+
+        results = find_dash_ranges(raw)
+
+        self.assertEqual(len(results), 1)
+
+        result = results[0]
+
+        self.assertEqual(result.kind, "range")
+        self.assertEqual(result.format_type, "dash_range")
+        self.assertEqual(result.span.extract(raw), raw)
+
+        self.assertEqual(
+            tuple(s.extract(raw) for s in result.excluded_spans),
+            (left, right),
+        )
+
+    def check_rejected(self, *examples: str) -> None:
+        """Check that none of the examples produce a range."""
+
+        for raw in examples:
+            with self.subTest(raw=raw):
+                self.assertEqual(find_dash_ranges(raw), ())
+
+    def test_supported_dashes(self):
+        for dash in ("-", "‐", "‑", "–", "—"):
+            with self.subTest(dash=dash):
+                self.check_range(f"10{dash}20", "10", "20")
+
+    def test_spacing_and_offsets(self):
+        text = "Pages: 10 – 20."
+
+        result, = find_dash_ranges(text)
+
+        self.assertEqual(result.kind, "range")
+        self.assertEqual(result.span, TextSpan(7, 14))
+
+        self.assertEqual(
+            result.excluded_spans,
+            (TextSpan(7, 9), TextSpan(12, 14)),
+        )
+
+    def test_ambiguous_ascii_hyphens(self):
+        for raw in (
+            "10 - 20",
+            "10- 20",
+            "10 -20",
+            "10\t-\t20",
+        ):
+            with self.subTest(raw=raw):
+                result, = find_dash_ranges(raw)
+
+                self.assertEqual(result.kind, "ambiguous")
+                self.assertEqual(
+                    result.format_type,
+                    "range_or_subtraction",
+                )
+
+                self.assertEqual(
+                    tuple(s.extract(raw) for s in result.excluded_spans),
+                    ("10", "20"),
+                )
+
+    def test_decimal_order(self):
+        self.check_range("9.9–10.01", "9.9", "10.01")
+        self.check_range("1,000–2,500.75", "1,000", "2,500.75")
+
+    def test_signed_endpoints(self):
+        self.check_range("-10–-5", "-10", "-5")
+        self.check_range("-5 — +5", "-5", "+5")
+
+    def test_currency_ranges(self):
+        self.check_range("S$10-S$20", "S$10", "S$20")
+        self.check_range("$10–20", "$10", "20")
+
+    def test_percentage_ranges(self):
+        self.check_range("10%-20%", "10%", "20%")
+        self.check_range("10–20%", "10", "20%")
+
+    def test_reject_conflicting_units(self):
+        self.check_rejected(
+            "$10–€20",
+            "$10–20%",
+            "10%–20",
+            "10–$20",
+        )
+
+    def test_reject_non_ascending_values(self):
+        self.check_rejected(
+            "20–10",
+            "10-10",
+            "10.0–10",
+            "20 - 10",
+        )
+
+    def test_reject_unreliable_signs(self):
+        self.check_rejected(
+            "-10--5",
+            "10--20",
+            "-5-10",
+            "10−20",
+        )
+
+    def test_reject_arithmetic(self):
+        self.check_rejected(
+            "10-20=−10",
+            "x = 10 - 20",
+            "5 + 10-20",
+            "10-20 × 3",
+            "(10-20) / 2",
+            "3 * (10-20)",
+            "O(10-20)",
+            "2(10-20)",
+            "O(10–20)",
+            "100 +10–20",
+        )
+
+    def test_reject_chains_and_partial_expressions(self):
+        self.check_rejected(
+            "10-20-30",
+            "2026-01-02",
+            "12:10–20:30",
+            "1/2–3/4",
+            "1:2–3:4",
+            "10–20 / 30",
+        )
+
+    def test_reject_identifiers_and_compounds(self):
+        self.check_rejected(
+            "COVID-19",
+            "20-year-old",
+            "ID10-20",
+            "10-20-year-old",
+        )
+
+    def test_reject_bad_formatting(self):
+        self.check_rejected(
+            "1,25–20",
+            "1.2.3–4",
+            "$$10–20",
+            "10–20%%",
+            "10–\n20",
+        )
+
+    def test_ignore_references(self):
+        text = "See https://example.com/10-20 or 30-40@example.org and 50–60."
+
+        results = find_dash_ranges(text)
+
+        self.assertEqual(
+            [r.span.extract(text) for r in results],
+            ["50–60"],
+        )
+
+    def test_multiple_results_in_source_order(self):
+        text = "10–20, then 3 - 4, then 10–20."
+
+        results = find_dash_ranges(text)
+
+        self.assertEqual(
+            [r.span.extract(text) for r in results],
+            ["10–20", "3 - 4", "10–20"],
+        )
+
+        self.assertEqual(
+            [r.span.start for r in results],
+            [0, 12, 24],
         )
