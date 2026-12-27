@@ -13,11 +13,13 @@ from analysis.mixed_ranges import (
     _parse_digit_endpoint,
     _parse_mixed_endpoint,
     _parse_spelled_endpoint,
+    find_mixed_ranges,
     parse_mixed_range,
     parse_range_endpoint,
     resolve_range_endpoints,
 )
 from analysis.passage import SpecialNumberExpression, TextSpan
+from analysis.words import extract_word_spans
 
 
 class TestMixedRangeModels(TestCase):
@@ -1696,3 +1698,213 @@ class TestMixedRangeConnectors(TestCase):
                 "2–5 million",
                 TextSpan(-1, 4),
             )
+
+
+class TestMixedRangeScanner(TestCase):
+    def found(self, text: str) -> list[str]:
+        return [
+            item.span.extract(text)
+            for item in find_mixed_ranges(text)
+        ]
+
+    def test_positions_in_sentences(self):
+        for text in (
+            "2–5 million people.",
+            "It cost 2–5 million.",
+            "Now 2–5 million",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    self.found(text),
+                    ["2–5 million"],
+                )
+
+    def test_parentheses_and_quotes(self):
+        self.assertEqual(
+            self.found('It was ("2–5 million").'),
+            ["2–5 million"],
+        )
+
+    def test_multiple_sentences(self):
+        text = "From $2 to 5 million. Then between 6 and 8 million."
+
+        self.assertEqual(
+            self.found(text),
+            [
+                "From $2 to 5 million",
+                "between 6 and 8 million",
+            ],
+        )
+
+    def test_list_of_ranges(self):
+        text = "2–5 million, 6–8 million and 10–12 million."
+
+        self.assertEqual(
+            self.found(text),
+            [
+                "2–5 million",
+                "6–8 million",
+                "10–12 million",
+            ],
+        )
+
+    def test_identical_occurrences(self):
+        text = "2–5 million, then 2–5 million."
+
+        first, second = find_mixed_ranges(text)
+
+        self.assertEqual(first.span.start, 0)
+        self.assertEqual(second.span.start, text.rindex("2–5"))
+        self.assertEqual(
+            first.span.extract(text),
+            second.span.extract(text),
+        )
+
+    def test_internal_and(self):
+        phrase = "between 2 million and fifty and 3 million and twenty"
+
+        self.assertEqual(
+            self.found(f"Reported {phrase} units."),
+            [phrase],
+        )
+
+    def test_prefer_complete_endpoints(self):
+        phrase = "from 2 million 500 thousand to 3 million 750 thousand"
+
+        self.assertEqual(
+            self.found(f"Sales rose {phrase}."),
+            [phrase],
+        )
+
+    def test_longer_ambiguity_wins(self):
+        phrase = "2 to 3 million 500 thousand"
+        text = f"The figure was {phrase}."
+
+        item, = find_mixed_ranges(text)
+
+        self.assertIsInstance(item, SpecialNumberExpression)
+        self.assertEqual(item.span.extract(text), phrase)
+
+    def test_case_and_tabs(self):
+        phrase = "FROM\t2 TO 5 MILLION"
+
+        self.assertEqual(
+            self.found(f"Totals rose {phrase}."),
+            [phrase],
+        )
+
+    def test_compact_hyphen_next_to_scale(self):
+        for phrase in (
+            "2 million-5 million",
+            "2 million-5.5 million",
+            "2-S$5 million",
+            "$2-five hundred",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    self.found(f"Total {phrase}."),
+                    [phrase],
+                )
+
+    def test_hyphenated_cardinal(self):
+        phrase = "twenty-five thousand to 50 thousand"
+
+        self.assertEqual(
+            self.found(f"Total {phrase}."),
+            [phrase],
+        )
+
+    def test_signed_and_decimal(self):
+        text = "Estimates ranged from -2.5 million to 5 million."
+
+        self.assertEqual(
+            self.found(text),
+            ["from -2.5 million to 5 million"],
+        )
+
+    def test_currency_and_scale(self):
+        hit, = find_mixed_ranges("It cost $2–5 million.")
+
+        if not isinstance(hit, MixedNumberRange):
+            self.fail("Expected a resolved range")
+
+        self.assertEqual(hit.first.value, Decimal(2_000_000))
+        self.assertTrue(hit.first.scale_inherited)
+        self.assertTrue(hit.second.currency_inherited)
+        self.assertEqual(hit.second.currency, "$")
+
+    def test_malformed_then_valid(self):
+        text = "2 million million to 5 million. Revised to 3–6 million."
+
+        self.assertEqual(
+            self.found(text),
+            ["3–6 million"],
+        )
+
+    def test_ignore_ordinary_ranges(self):
+        self.assertEqual(
+            self.found("2–5 years, 10 to 20 days."),
+            [],
+        )
+
+    def test_no_chains(self):
+        for text in (
+            "2–5–10 million",
+            "2 to 5 to 10 million",
+            "2-5-10 million",
+            "1 to 3–6 million",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.found(text), [])
+
+    def test_empty_or_unrelated(self):
+        for text in (
+            "",
+            " \t",
+            "We flew from Singapore to Japan.",
+            "2\nto 5 million",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.found(text), [])
+
+    def test_arithmetic(self):
+        self.assertEqual(
+            self.found("2 million - 5 million = -3 million."),
+            [],
+        )
+
+    def test_precomputed_words(self):
+        text = "The estimate was between 2 and 5 million."
+        words = extract_word_spans(text)
+
+        self.assertEqual(
+            find_mixed_ranges(text, words),
+            find_mixed_ranges(text),
+        )
+
+    def test_long_prose(self):
+        text = (
+            "We went to work and returned home. " * 500
+            + "Total 2–5 million."
+        )
+
+        self.assertEqual(
+            self.found(text),
+            ["2–5 million"],
+        )
+
+    def test_endpoint_limit(self):
+        text = "2 to " + "one " * 65 + "million. Then 4–6 million."
+
+        self.assertEqual(
+            self.found(text),
+            ["4–6 million"],
+        )
+
+    def test_shared_and_between_ranges(self):
+        text = "2 to 5 million and 6 to 8 million."
+
+        self.assertEqual(
+            self.found(text),
+            ["2 to 5 million", "6 to 8 million"],
+        )
