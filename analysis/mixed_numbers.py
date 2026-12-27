@@ -6,6 +6,7 @@ from decimal import Decimal, localcontext
 from collections.abc import Sequence
 from collections.abc import Iterator
 from typing import Literal
+from bisect import bisect_right
 
 from .numbers import parse_cardinal_value, parse_digit_parts
 from .passage import NumberExpression, TextSpan
@@ -869,6 +870,16 @@ def find_mixed_numbers(
 
     if words is None:
         words = extract_word_spans(text, refs)
+    else:
+        previous_end = 0
+
+        for word in words:
+            if not previous_end <= word.start < word.end <= len(text):
+                raise ValueError(
+                    "Word spans must be in bounds, ordered and non-overlapping."
+                )
+
+            previous_end = word.end
 
     exclusions = _merge_excluded_spans(
         text,
@@ -896,3 +907,38 @@ def find_mixed_numbers(
             results.append(number)
 
     return tuple(results)
+
+
+def exclude_mixed_overlaps(
+    expressions: tuple[NumberExpression, ...],
+    mixed_numbers: tuple[MixedNumber, ...],
+) -> tuple[NumberExpression, ...]:
+    """Keep ordinary digit and cardinal matches outside mixed numbers.
+
+    Pass mixed_numbers directly from find_mixed_numbers() on the same text.
+    The ordinary expressions may be supplied in any order.
+    """
+
+    if not expressions or not mixed_numbers:
+        return expressions
+
+    ends = [
+        number.span.end
+        for number in mixed_numbers
+    ]
+
+    kept: list[NumberExpression] = []
+
+    for expression in expressions:
+        span = expression.span
+
+        # Find the first mixed number ending after this expression starts.
+        index = bisect_right(ends, span.start)
+
+        if (
+            index == len(ends)
+            or span.end <= mixed_numbers[index].span.start
+        ):
+            kept.append(expression)
+
+    return tuple(kept)
