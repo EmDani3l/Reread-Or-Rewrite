@@ -1992,3 +1992,177 @@ class TestFindMixedNumbers(TestCase):
             find_mixed_numbers("3 million", ()),
             (),
         )
+
+
+class TestMixedNumberExclusions(TestCase):
+    def span_for(self, text: str, fragment: str) -> TextSpan:
+        start = text.index(fragment)
+
+        return TextSpan(start, start + len(fragment))
+
+    def check_matches(
+        self,
+        text: str,
+        expected: list[str],
+        *blocked: str,
+    ) -> None:
+        spans = tuple(
+            self.span_for(text, part)
+            for part in blocked
+        )
+
+        numbers = find_mixed_numbers(
+            text,
+            excluded_spans=spans,
+        )
+
+        self.assertEqual(
+            [n.span.extract(text) for n in numbers],
+            expected,
+        )
+
+    def test_excluded_time_separates_groups(self):
+        self.check_matches(
+            "2 million 10:30 500 thousand",
+            ["2 million", "500 thousand"],
+            "10:30",
+        )
+
+    def test_exclude_middle_component(self):
+        self.check_matches(
+            "2 billion three million 500 thousand",
+            ["2 billion", "500 thousand"],
+            "three million",
+        )
+
+    def test_exclude_final_remainder(self):
+        self.check_matches(
+            "3 million five thousand and 20",
+            ["3 million five thousand"],
+            "20",
+        )
+
+    def test_partial_word_overlap(self):
+        text = "3 million and 5 thousand"
+
+        self.check_matches(
+            text,
+            ["5 thousand"],
+            "illi",
+        )
+
+        self.check_matches(
+            "250 million",
+            [],
+            "5",
+        )
+
+    def test_excluded_whitespace_is_a_boundary(self):
+        self.check_matches(
+            "2 million  500 thousand",
+            ["2 million", "500 thousand"],
+            "  ",
+        )
+
+    def test_unsorted_overlapping_and_duplicate_spans(self):
+        self.check_matches(
+            "2 billion 300 million 400 thousand and 50",
+            ["2 billion"],
+            "400 thousand",
+            "million 400",
+            "300 million",
+            "400 thousand",
+        )
+
+    def test_exclusions_at_both_ends(self):
+        self.check_matches(
+            "3 billion 2 million 5 thousand",
+            ["2 million"],
+            "3 billion",
+            "5 thousand",
+        )
+
+    def test_full_passage_excluded(self):
+        text = "3 million and 50"
+
+        self.check_matches(text, [], text)
+
+    def test_touching_a_boundary_is_allowed(self):
+        self.check_matches(
+            "(3 million)",
+            ["3 million"],
+            "(",
+            ")",
+        )
+
+    def test_references_and_manual_exclusions(self):
+        self.check_matches(
+            "2 million https://example.com/5 "
+            "3 million sales@example.com 4 million",
+            ["2 million", "4 million"],
+            "3 million",
+        )
+
+    def test_references_with_supplied_words(self):
+        text = "https://example.com/2 million and 3 thousand@example.com"
+
+        words = tuple(
+            self.span_for(text, part)
+            for part in ("2", "million", "and", "3", "thousand")
+        )
+
+        self.assertEqual(
+            find_mixed_numbers(text, words),
+            (),
+        )
+
+    def test_only_one_repeated_occurrence_excluded(self):
+        text = "3 million here and 3 million there."
+
+        blocked = self.span_for(text, "3 million")
+
+        number, = find_mixed_numbers(
+            text,
+            excluded_spans=(blocked,),
+        )
+
+        self.assertEqual(
+            number.span.start,
+            text.rindex("3 million"),
+        )
+
+    def test_formatting_after_exclusion(self):
+        text = "10:30 3 MILLION\tTwenty-Five Thousand  AND 60"
+
+        words = extract_word_spans(text)
+        blocked = self.span_for(text, "10:30")
+
+        number, = find_mixed_numbers(
+            text,
+            words,
+            (blocked,),
+        )
+
+        self.assertEqual(number.value, Decimal("3025060"))
+        self.assertEqual(number.span.start, text.index("3 MILLION"))
+        self.assertEqual(
+            number.separators(text),
+            ("\t", "  AND "),
+        )
+        self.assertEqual(number.form_changes, 2)
+
+    def test_invalid_exclusions(self):
+        text = "3 million"
+
+        for span in (
+            TextSpan(-1, 2),
+            TextSpan(2, 2),
+            TextSpan(4, 2),
+            TextSpan(0, len(text) + 1),
+        ):
+            with self.subTest(span=span):
+                with self.assertRaises(ValueError):
+                    find_mixed_numbers(
+                        text,
+                        excluded_spans=(span,),
+                    )
