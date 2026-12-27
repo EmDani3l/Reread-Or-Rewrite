@@ -723,7 +723,6 @@ class TestDescendingScaleGroups(TestCase):
             "and 500",
             "and 2.5",
             "and 5.0",
-            "and five",
         ):
             with self.subTest(tail=tail):
                 text = "3 million " + tail
@@ -984,6 +983,128 @@ class TestDescendingScaleGroups(TestCase):
                 )
 
                 self.assertEqual(index, 4)
+
+    def test_spelled_remainders_after_and(self):
+        for text, expected in (
+            ("2 hundred and fifty", "250"),
+            ("5 hundred and five", "505"),
+            ("1 thousand and twenty", "1020"),
+            ("3 million and five", "3000005"),
+            ("3 million and seventy-five", "3000075"),
+        ):
+            with self.subTest(text=text):
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(number.span.extract(text), text)
+                self.assertEqual(index, len(extract_word_spans(text)))
+                self.assertEqual(number.as_expression().form, "mixed")
+
+    def test_direct_spelled_remainders(self):
+        for text, expected in (
+            ("3 hundred twenty-five", "325"),
+            ("2 million five hundred", "2000500"),
+            ("5 thousand two hundred and fifty", "5250"),
+        ):
+            with self.subTest(text=text):
+                number, _ = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+
+    def test_longest_spelled_remainder(self):
+        text = "1 thousand nine hundred and ninety nine people"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("1999"))
+        self.assertEqual(index, 7)
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "people",
+        )
+
+    def test_spelled_remainder_offsets(self):
+        text = "About 2 hundred\tAND  Twenty-One people."
+
+        number, index = self.read_group(text, 1)
+
+        self.assertEqual(number.value, Decimal("221"))
+        self.assertEqual(
+            number.span.extract(text),
+            "2 hundred\tAND  Twenty-One",
+        )
+        self.assertEqual(index, 5)
+
+    def test_signed_currency_with_spelled_remainder(self):
+        text = "-S$3 million 500 thousand and twenty"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("-3500020"))
+        self.assertEqual(number.currency, "S$")
+        self.assertEqual(number.as_expression().kind, "currency")
+        self.assertEqual(index, len(extract_word_spans(text)))
+
+    def test_spelled_and_limits(self):
+        number, _ = self.read_group("2 thousand and ninety-nine")
+
+        self.assertEqual(number.value, Decimal("2099"))
+
+        self.check_boundary(
+            "2 thousand",
+            "and zero",
+            "and one hundred",
+            "and five hundred and one",
+        )
+
+    def test_spelled_remainder_respects_previous_scale(self):
+        self.check_boundary(
+            "2 hundred",
+            "one hundred",
+            "two hundred and fifty",
+        )
+        self.check_boundary("0 million", "five")
+
+    def test_spelled_scaled_components_stay_unread(self):
+        self.check_boundary(
+            "3 million",
+            "five thousand",
+            "and five thousand",
+            "five hundred thousand",
+            "nine hundred and ninety nine thousand",
+        )
+
+    def test_decimal_stops_spelled_remainder(self):
+        self.check_boundary(
+            "1.5 million",
+            "twenty",
+            "and fifty",
+        )
+        self.check_boundary("2.0 thousand", "five")
+
+    def test_spelled_remainder_boundaries(self):
+        for gap in (", ", "\n", " and\n", " and, ", " + "):
+            with self.subTest(gap=gap):
+                text = "2 hundred" + gap + "fifty"
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal("200"))
+                self.assertEqual(index, 2)
+
+    def test_ordinary_words_are_not_skipped(self):
+        self.check_boundary(
+            "3 million",
+            "people and five",
+            "and approximately ten",
+        )
+
+    def test_preserve_pure_cardinal_classification(self):
+        text = "two hundred and fifty"
+
+        self.assertIsNone(
+            parse_scale_group(text, extract_word_spans(text))
+        )
 
 
 class TestComponentGroupForm(TestCase):
