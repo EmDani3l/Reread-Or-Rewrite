@@ -728,3 +728,234 @@ def resolve_range_endpoints(
         )
 
     return result
+
+
+# Supported written prefixes, connectors and dash characters.
+_RANGE_PREFIX = re.compile(
+    r"(?:from|between)(?=[ \t])",
+    re.I,
+)
+
+_RANGE_JOIN = re.compile(
+    r"(?<=[ \t])(?:to|and)(?=[ \t])|[-‐‑–—]",
+    re.I,
+)
+
+_WORD_HYPHEN = re.compile(
+    r"\b[a-z]+([-‐‑])[a-z]+\b",
+    re.I,
+)
+
+_MATH_EDGES = "+-=×*÷/^−‐‑–—"
+
+
+def _blocked_range_edges(
+    text: str,
+    span: TextSpan,
+) -> bool:
+    """Check the immediate context of a candidate selected from a passage."""
+    a, b = span.start, span.end
+
+    # Avoid cutting into identifiers, currencies and decimal numbers.
+    if a and (
+        text[a - 1].isalnum()
+        or text[a - 1] in "_$£€¥"
+    ):
+        return True
+
+    if b < len(text) and (
+        text[b].isalnum()
+        or text[b] in "_%"
+    ):
+        return True
+
+    if (
+        a >= 2
+        and text[a - 1] in ".,"
+        and text[a - 2].isdecimal()
+    ):
+        return True
+
+    if (
+        b + 1 < len(text)
+        and text[b] in ".,"
+        and text[b + 1].isdecimal()
+    ):
+        return True
+
+    # Look through surrounding parentheses and horizontal whitespace.
+    while a and text[a - 1] in " \t(":
+        a -= 1
+
+    while b < len(text) and text[b] in " \t)":
+        b += 1
+
+    # Reject nearby arithmetic operators and chained dash expressions.
+    if a and text[a - 1] in _MATH_EDGES:
+        return True
+
+    if b < len(text) and text[b] in _MATH_EDGES:
+        return True
+
+    # Identify neighbouring words.
+    i, j = a, b
+
+    while i and text[i - 1].isalnum():
+        i -= 1
+
+    while j < len(text) and text[j].isalnum():
+        j += 1
+
+    left = text[i:a].casefold()
+    right = text[b:j].casefold()
+
+    # Reject dropped prefixes and chained written ranges.
+    if left in {"between", "from", "to"} or right == "to":
+        return True
+
+    # Prevent obvious partial matches inside larger numerical groups.
+    return any(
+        word.isdecimal()
+        or scale_multiplier(word) is not None
+        or parse_cardinal_value(word) is not None
+        for word in (left, right)
+        if word
+    )
+
+
+def parse_mixed_range(
+    text: str,
+    span: TextSpan | None = None,
+) -> MixedNumberRange | SpecialNumberExpression | None:
+    """Parse one complete mixed numerical range candidate.
+
+    Return a MixedNumberRange for a resolved expression, an ambiguous
+    SpecialNumberExpression for uncertain interpretations, or None
+    for unsupported and invalid candidates.
+    """
+    whole = _endpoint_span(text, span)
+
+    if whole is None or _blocked_range_edges(text, whole):
+        return None
+
+    start, end = whole.start, whole.end
+
+    # Identify an optional written range prefix.
+    prefix = _RANGE_PREFIX.match(text, start, end)
+
+    prefix_span = TextSpan(*prefix.span()) if prefix else None
+    prefix_word = prefix.group().casefold() if prefix else ""
+
+    if prefix:
+        start = prefix.end()
+
+    # Protect hyphens belonging to written cardinal numbers.
+    internal = {
+        match.start(1)
+        for match in _WORD_HYPHEN.finditer(text, start, end)
+        if parse_cardinal_value(match.group()) is not None
+    }
+
+    matches: list[tuple[TextSpan, EndpointResolution]] = []
+
+    expected = "and" if prefix_word == "between" else "to"
+
+    # Evaluate every plausible connector position.
+    for match in _RANGE_JOIN.finditer(text, start, end):
+        a, b = match.span()
+        token = match.group().casefold()
+
+        dash = token not in ("to", "and")
+
+        # Require content on both sides of the connector.
+        if a <= start or b >= end or a in internal:
+            continue
+
+        # Prefixed ranges require their matching written connector.
+        if (
+            (dash and prefix is not None)
+            or (not dash and token != expected)
+        ):
+            continue
+
+        first = parse_range_endpoint(
+            text,
+            TextSpan(start, a),
+        )
+
+        if first is None:
+            continue
+
+        second = parse_range_endpoint(
+            text,
+            TextSpan(b, end),
+        )
+
+        if second is None:
+            continue
+
+        # Signed endpoints require a written connector or a long dash.
+        if token in ("-", "‐", "‑") and any(
+            text[endpoint.span.start] in "+-"
+            for endpoint in (first, second)
+        ):
+            continue
+
+        # Reuse the scale and currency resolution rules from Phase 3.5B.
+        result = resolve_range_endpoints(
+            first,
+            second,
+            is_dash=dash,
+        )
+
+        if result is not None:
+            matches.append(
+                (TextSpan(a, b), result)
+            )
+
+    if not matches:
+        return None
+
+    connector, result = matches[0]
+    symbol = connector.extract(text)
+
+    # Determine the original range format.
+    kind: Literal["to", "from_to", "between_and", "dash_range"]
+
+    if prefix_word == "between":
+        kind = "between_and"
+
+    elif prefix_word == "from":
+        kind = "from_to"
+
+    elif symbol.casefold() == "to":
+        kind = "to"
+
+    else:
+        kind = "dash_range"
+
+    # An ASCII hyphen with surrounding whitespace may be subtraction.
+    spaced = symbol == "-" and (
+        text[connector.start - 1] in " \t"
+        or text[connector.end] in " \t"
+    )
+
+    if spaced or result.reason is not None or len(matches) > 1:
+        # For competing splits, preserve the disputed middle portion.
+        return SpecialNumberExpression(
+            span=whole,
+            kind="ambiguous",
+            format_type="range_or_subtraction" if spaced else kind,
+            excluded_spans=(
+                result.first.span,
+                matches[-1][1].second.span,
+            ),
+        )
+
+    return MixedNumberRange(
+        first=result.first,
+        second=result.second,
+        connector_span=connector,
+        format_type=kind,
+        prefix_span=prefix_span,
+    )
