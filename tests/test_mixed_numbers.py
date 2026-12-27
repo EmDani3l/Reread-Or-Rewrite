@@ -16,6 +16,7 @@ from analysis.mixed_numbers import (
     parse_scale_group,
     scale_multiplier,
     find_mixed_numbers,
+    exclude_mixed_overlaps,
 )
 from analysis.passage import NumberExpression, TextSpan
 from analysis.words import extract_word_spans
@@ -2307,4 +2308,250 @@ class TestMixedNumberBoundaries(TestCase):
             "2 million (500 thousand)",
             "2 million",
             "500 thousand",
+        )
+
+
+class TestMixedNumberOverlaps(TestCase):
+    def test_longest_group_wins(self):
+        text = "2 billion 300 million 500 thousand and 20"
+        words = extract_word_spans(text)
+
+        self.assertIsNotNone(parse_scale_group(text, words, 2))
+        self.assertIsNotNone(parse_scale_group(text, words, 4))
+
+        number, = find_mixed_numbers(text, words)
+
+        self.assertEqual(number.span.extract(text), text)
+        self.assertEqual(number.value, Decimal("2300500020"))
+
+    def test_order_and_non_overlap(self):
+        text = "3 million 500 thousand 2 million, then 4 thousand."
+
+        numbers = find_mixed_numbers(text)
+
+        self.assertEqual(
+            [n.span.extract(text) for n in numbers],
+            [
+                "3 million 500 thousand",
+                "2 million",
+                "4 thousand",
+            ],
+        )
+
+        for left, right in zip(numbers, numbers[1:]):
+            self.assertLessEqual(left.span.end, right.span.start)
+
+    def test_repeated_occurrences_are_distinct(self):
+        text = "3 million, 3 million, 3 million."
+
+        numbers = find_mixed_numbers(text)
+
+        self.assertEqual(
+            [n.span.start for n in numbers],
+            [0, 11, 22],
+        )
+
+    def test_decimal_spelling_is_preserved(self):
+        text = "2.50 million versus 2.5 million"
+
+        first, second = find_mixed_numbers(text)
+
+        self.assertEqual(first.value, second.value)
+        self.assertEqual(
+            first.component_texts(text),
+            ("2.50 million",),
+        )
+        self.assertEqual(
+            second.component_texts(text),
+            ("2.5 million",),
+        )
+
+    def test_parser_and_scanner_preserve_components(self):
+        text = "About -S$3 MILLION\tTwenty-Five Thousand  AND 60 today."
+        words = extract_word_spans(text)
+
+        parsed = parse_scale_group(text, words, 1)
+
+        if parsed is None:
+            self.fail("Expected a mixed currency expression")
+
+        direct, next_index = parsed
+        scanned, = find_mixed_numbers(text, words)
+
+        self.assertEqual(scanned, direct)
+        self.assertEqual(scanned.components, direct.components)
+        self.assertEqual(scanned.value, Decimal("-3025060"))
+        self.assertEqual(scanned.currency, "S$")
+        self.assertEqual(scanned.components[0].sign, "-")
+        self.assertEqual(
+            scanned.separators(text),
+            ("\t", "  AND "),
+        )
+        self.assertEqual(words[next_index].extract(text), "today")
+
+    def test_equal_values_keep_different_forms(self):
+        text = (
+            "3 million five thousand and 20 versus "
+            "three million 5 thousand and 20"
+        )
+
+        first, second = find_mixed_numbers(text)
+
+        self.assertEqual(first.value, second.value)
+        self.assertEqual(first.form_changes, 2)
+        self.assertEqual(second.form_changes, 1)
+
+    def test_excluded_repeat_keeps_other_formatting(self):
+        text = "3 million, 3 MILLION, 3 million"
+
+        start = text.index("3 MILLION")
+        blocked = TextSpan(start, start + len("3 MILLION"))
+
+        first, last = find_mixed_numbers(
+            text,
+            excluded_spans=(blocked,),
+        )
+
+        self.assertEqual(first.span.start, 0)
+        self.assertEqual(last.span.start, text.rindex("3 million"))
+
+    def test_supplied_word_spans_must_be_ordered(self):
+        text = "3 million"
+        words = extract_word_spans(text)
+
+        for invalid in (
+            words + words,
+            words[::-1],
+            (TextSpan(0, 3), TextSpan(2, 9)),
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    find_mixed_numbers(text, invalid)
+
+    def test_remove_digit_and_cardinal_components(self):
+        text = "3 million five thousand and 20"
+
+        mixed = find_mixed_numbers(text)
+        start = text.index("five")
+
+        candidates = (
+            NumberExpression(
+                TextSpan(0, 1),
+                "digits",
+            ),
+            NumberExpression(
+                TextSpan(start, start + len("five thousand")),
+                "spelled_out",
+            ),
+            NumberExpression(
+                TextSpan(text.index("20"), len(text)),
+                "digits",
+            ),
+        )
+
+        self.assertEqual(
+            exclude_mixed_overlaps(candidates, mixed),
+            (),
+        )
+
+    def test_keep_independent_repeated_digit(self):
+        text = "3 million and later 3"
+
+        mixed = find_mixed_numbers(text)
+
+        inside = NumberExpression(
+            TextSpan(0, 1),
+            "digits",
+        )
+        outside = NumberExpression(
+            TextSpan(text.rindex("3"), len(text)),
+            "digits",
+        )
+
+        kept = exclude_mixed_overlaps(
+            (inside, outside),
+            mixed,
+        )
+
+        self.assertEqual(kept, (outside,))
+
+    def test_touching_spans_do_not_overlap(self):
+        # Synthetic offsets isolate the two exact boundaries.
+        mixed = find_mixed_numbers("X 3 million Y")
+
+        left = NumberExpression(
+            TextSpan(0, 2),
+            "digits",
+        )
+        right = NumberExpression(
+            TextSpan(11, 13),
+            "digits",
+        )
+
+        self.assertEqual(
+            exclude_mixed_overlaps((left, right), mixed),
+            (left, right),
+        )
+
+    def test_partial_overlap_removes_whole_candidate(self):
+        text = "twenty five million 300 thousand"
+
+        blocked = TextSpan(0, len("twenty"))
+
+        mixed = find_mixed_numbers(
+            text,
+            excluded_spans=(blocked,),
+        )
+
+        self.assertEqual(
+            mixed[0].span.extract(text),
+            "five million 300 thousand",
+        )
+
+        candidate = NumberExpression(
+            TextSpan(0, len("twenty five")),
+            "spelled_out",
+        )
+
+        self.assertEqual(
+            exclude_mixed_overlaps((candidate,), mixed),
+            (),
+        )
+
+    def test_multiple_mixed_numbers_keep_input_order(self):
+        text = "7 then 3 million, 5 thousand and later 8"
+
+        mixed = find_mixed_numbers(text)
+
+        candidates = tuple(
+            NumberExpression(
+                TextSpan(text.index(d), text.index(d) + 1),
+                "digits",
+            )
+            for d in ("8", "5", "3", "7")
+        )
+
+        kept = exclude_mixed_overlaps(candidates, mixed)
+
+        self.assertEqual(
+            [n.span.extract(text) for n in kept],
+            ["8", "7"],
+        )
+
+    def test_empty_overlap_inputs(self):
+        digit = NumberExpression(
+            TextSpan(0, 1),
+            "digits",
+        )
+
+        self.assertEqual(
+            exclude_mixed_overlaps((digit,), ()),
+            (digit,),
+        )
+        self.assertEqual(
+            exclude_mixed_overlaps(
+                (),
+                find_mixed_numbers("3 million"),
+            ),
+            (),
         )
