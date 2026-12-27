@@ -10,6 +10,7 @@ from analysis.mixed_ranges import (
     RangeEndpoint,
     _endpoint_span,
     _parse_digit_endpoint,
+    _parse_spelled_endpoint,
 )
 from analysis.passage import TextSpan
 
@@ -610,3 +611,219 @@ class TestDigitRangeEndpoints(TestCase):
                 self.assertIsNone(
                     _parse_digit_endpoint(text)
                 )
+
+
+class TestSpelledRangeEndpoints(TestCase):
+    def read_spelled(
+        self,
+        text: str,
+        span: TextSpan | None = None,
+    ) -> RangeEndpoint:
+        endpoint = _parse_spelled_endpoint(text, span)
+
+        if endpoint is None:
+            self.fail(f"Expected a spelled-out endpoint for {text!r}")
+
+        return endpoint
+
+    def test_single_components(self):
+        cases = (
+            ("zero", 0, 1),
+            ("seven", 7, 1),
+            ("twenty-five", 25, 1),
+            ("twenty five", 25, 1),
+            ("a hundred", 1, 100),
+            ("five hundred", 5, 100),
+            ("twenty thousand", 20, 1_000),
+            ("a million", 1, 1_000_000),
+            ("five billion", 5, 1_000_000_000),
+        )
+
+        for text, coefficient, multiplier in cases:
+            with self.subTest(text=text):
+                result = self.read_spelled(text)
+
+                self.assertEqual(
+                    result.value,
+                    Decimal(coefficient * multiplier),
+                )
+                self.assertEqual(
+                    result.scale,
+                    multiplier if multiplier > 1 else None,
+                )
+                self.assertEqual(len(result.components), 1)
+
+                part = result.components[0].part
+
+                self.assertEqual(part.span, TextSpan(0, len(text)))
+                self.assertEqual(part.coefficient, Decimal(coefficient))
+                self.assertEqual(part.multiplier, multiplier)
+
+    def test_hundreds_inside_a_larger_coefficient(self):
+        for text in (
+            "two hundred and fifty thousand",
+            "two hundred fifty thousand",
+        ):
+            with self.subTest(text=text):
+                result = self.read_spelled(text)
+
+                self.assertEqual(result.value, Decimal(250_000))
+                self.assertEqual(result.scale, 1_000)
+                self.assertEqual(len(result.components), 1)
+
+                part = result.components[0].part
+
+                self.assertEqual(part.coefficient, Decimal(250))
+                self.assertEqual(part.span.extract(text), text)
+
+    def test_final_hundred_with_remainder(self):
+        for text in (
+            "two hundred and fifty",
+            "two hundred fifty",
+        ):
+            with self.subTest(text=text):
+                result = self.read_spelled(text)
+
+                self.assertEqual(result.value, Decimal(250))
+                self.assertIsNone(result.scale)
+
+                self.assertEqual(
+                    [c.part.span.extract(text) for c in result.components],
+                    ["two hundred", "fifty"],
+                )
+
+    def test_multiple_scales_and_remainder(self):
+        text = (
+            "two million three hundred and fifty thousand "
+            "four hundred and twenty"
+        )
+
+        result = self.read_spelled(text)
+
+        self.assertEqual(result.value, Decimal(2_350_420))
+        self.assertIsNone(result.scale)
+
+        self.assertEqual(
+            [
+                (
+                    c.part.span.extract(text),
+                    c.part.coefficient,
+                    c.part.multiplier,
+                )
+                for c in result.components
+            ],
+            [
+                ("two million", 2, 1_000_000),
+                ("three hundred and fifty thousand", 350, 1_000),
+                ("four hundred", 4, 100),
+                ("twenty", 20, 1),
+            ],
+        )
+
+    def test_multiple_groups_ending_in_a_scale(self):
+        result = self.read_spelled("two million five hundred thousand")
+
+        self.assertEqual(result.value, Decimal(2_500_000))
+        self.assertIsNone(result.scale)
+
+        self.assertEqual(
+            [c.part.multiplier for c in result.components],
+            [1_000_000, 1_000],
+        )
+
+    def test_connector_gap_and_capitalisation(self):
+        text = " \tTwo  Thousand\tAND  Fifty\t"
+
+        result = self.read_spelled(text)
+        first, second = result.components
+
+        self.assertEqual(
+            result.span.extract(text),
+            "Two  Thousand\tAND  Fifty",
+        )
+        self.assertEqual(first.part.span.extract(text), "Two  Thousand")
+        self.assertEqual(second.part.span.extract(text), "Fifty")
+
+        self.assertEqual(
+            text[first.part.span.end:second.part.span.start],
+            "\tAND  ",
+        )
+
+    def test_absolute_positions_in_repeated_text(self):
+        phrase = "one thousand and one"
+        text = f"{phrase} to {phrase} people"
+
+        start = text.rindex(phrase)
+        span = TextSpan(start, start + len(phrase))
+
+        result = self.read_spelled(text, span)
+
+        self.assertEqual(result.span, span)
+
+        self.assertEqual(
+            result.components[0].part.span,
+            TextSpan(start, start + 12),
+        )
+        self.assertEqual(
+            result.components[1].part.span,
+            TextSpan(span.end - 3, span.end),
+        )
+
+    def test_no_inherited_information(self):
+        result = self.read_spelled("two million five thousand")
+
+        self.assertEqual(result.form, "spelled_out")
+        self.assertIsNone(result.currency)
+        self.assertFalse(result.has_decimal)
+        self.assertFalse(result.scale_inherited)
+        self.assertFalse(result.currency_inherited)
+
+        for component in result.components:
+            self.assertEqual(component.coefficient_form, "spelled_out")
+            self.assertIsNone(component.sign)
+            self.assertIsNone(component.currency)
+            self.assertFalse(component.has_decimal)
+
+    def test_reject_incomplete_or_invalid_cardinals(self):
+        for text in (
+            "a",
+            "hundred",
+            "five six",
+            "two million million",
+            "two hundred and",
+            "twelve hundred",
+            "one trillion",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(_parse_spelled_endpoint(text))
+
+    def test_reject_other_numerical_forms(self):
+        for text in (
+            "5",
+            "2 million",
+            "two thousand 5",
+            "$five million",
+            "negative five",
+            "one point five",
+            "five percent",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(_parse_spelled_endpoint(text))
+
+    def test_reject_partial_matches_and_line_breaks(self):
+        for text in (
+            "",
+            " \t",
+            "two\nmillion",
+            "one\rtwo",
+            "five.",
+            "five million people",
+            "from five",
+            "two to five",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(_parse_spelled_endpoint(text))
+
+    def test_invalid_supplied_span(self):
+        with self.assertRaises(ValueError):
+            _parse_spelled_endpoint("five", TextSpan(0, 5))
