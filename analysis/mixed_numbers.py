@@ -1,7 +1,7 @@
 """Building blocks for mixed numerical expressions."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from collections.abc import Sequence
 from typing import Literal
@@ -74,6 +74,51 @@ class MixedNumber:
     value: Decimal
     currency: str | None = None
     has_decimal: bool = False
+    components: tuple["ParsedComponent", ...] = field(
+        default=(),
+        kw_only=True,
+        compare=False,
+        repr=False,
+    )
+
+    @property
+    def coefficient_forms(self) -> tuple[str, ...]:
+        """Return each coefficient's form in reading order."""
+
+        return tuple(
+            item.coefficient_form
+            for item in self.components
+        )
+
+    @property
+    def form_changes(self) -> int:
+        """Count switches between digit and spelled-out coefficients."""
+
+        forms = self.coefficient_forms
+
+        return sum(
+            left != right
+            for left, right in zip(forms, forms[1:])
+        )
+
+    def component_texts(self, text: str) -> tuple[str, ...]:
+        """Extract the original wording of each component."""
+
+        return tuple(
+            item.part.span.extract(text)
+            for item in self.components
+        )
+
+    def separators(self, text: str) -> tuple[str, ...]:
+        """Extract the exact gaps between neighbouring components."""
+
+        return tuple(
+            text[left.part.span.end:right.part.span.start]
+            for left, right in zip(
+                self.components,
+                self.components[1:],
+            )
+        )
 
     def __post_init__(self) -> None:
         _validate_span(self.span)
@@ -264,6 +309,7 @@ def parse_digit_scale(
         value=value,
         currency=parsed.currency,
         has_decimal=parsed.has_decimal,
+        components=(parsed,),
     )
 
 # A possible remainder may be the start of another numerical expression.
@@ -577,6 +623,7 @@ def parse_scale_group(
         value=total,
         currency=first.currency,
         has_decimal=any(item.has_decimal for item in group),
+        components=tuple(group),
     )
 
     return number, index
