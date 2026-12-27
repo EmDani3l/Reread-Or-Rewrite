@@ -236,3 +236,83 @@ def parse_digit_scale(
         currency=parsed.currency,
         has_decimal=parsed.has_decimal,
     )
+
+
+def parse_scale_group(
+    text: str,
+    words: tuple[TextSpan, ...],
+    start: int = 0,
+) -> tuple[MixedNumber, int] | None:
+    """Read the longest valid sequence of scaled pairs at a word index."""
+
+    if start < 0 or start >= len(words):
+        return None
+
+    group: list[ParsedComponent] = []
+    index = start
+
+    while index + 1 < len(words):
+
+        # Only allow spaces and tabs between consecutive components.
+        if group:
+            gap = text[group[-1].part.span.end:words[index].start]
+
+            if not re.fullmatch(r"[ \t]+", gap):
+                break
+
+        # Examine the next coefficient and scale together.
+        pair = TextSpan(
+            words[index].start,
+            words[index + 1].end,
+        )
+
+        candidate = parse_digit_component(text, pair)
+
+        if candidate is None or candidate.is_unscaled:
+            break
+
+        # Check descending scales, component limits and formatting.
+        if group and not can_follow_component(group[-1], candidate):
+            break
+
+        # Only consume the component after successful validation.
+        group.append(candidate)
+        index += 2
+
+    if not group:
+        return None
+
+    first = group[0]
+
+    span = TextSpan(
+        first.part.span.start,
+        group[-1].part.span.end,
+    )
+
+    # Preserve sufficient precision for the combined numerical value.
+    with localcontext() as context:
+        width = span.end - span.start
+        scale_width = len(str(max(_SCALES.values())))
+
+        context.prec = max(
+            context.prec,
+            width + scale_width,
+        )
+
+        total = sum(
+            (item.part.value for item in group),
+            Decimal("0"),
+        )
+
+    # Apply the original sign to the complete numerical quantity.
+    if first.sign == "-":
+        total = total.copy_negate()
+
+    number = MixedNumber(
+        span=span,
+        value=total,
+        currency=first.currency,
+        has_decimal=any(item.has_decimal for item in group),
+    )
+
+    return number, index
