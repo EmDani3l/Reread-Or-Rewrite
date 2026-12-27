@@ -323,6 +323,34 @@ _REMAINDER_SUFFIX = re.compile(
     re.IGNORECASE,
 )
 
+_ONE_PHRASE = re.compile(
+    r"[ \t]+(?:another|by[ \t]+one|at[ \t]+a[ \t]+time)\b",
+    re.IGNORECASE,
+)
+
+_WRITTEN_SUFFIX = re.compile(
+    r"[ \t]+(?:per[ \t]*cent|o['’]clock|halves|thirds|quarters"
+    r"|and[ \t]+a[ \t]+(?:half|quarter))\b",
+    re.IGNORECASE,
+)
+
+_UNIT_FRACTION = re.compile(
+    r"[ \t]+(?:half|third|quarter)\b",
+    re.IGNORECASE,
+)
+
+_DAY_MONTH_YEAR = re.compile(
+    r"(?:0?[1-9]|[12]\d|3[01])[ \t]+"
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?"
+    r"|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?"
+    r"|nov(?:ember)?|dec(?:ember)?)\.?[ \t]+\d{4}\b",
+    re.IGNORECASE,
+)
+
+_REMAINDER_RANGE_GAP = re.compile(
+    r"(?:[ \t]+to[ \t]+|[ \t]*[-‐‑–—−][ \t]*)",
+    re.IGNORECASE,
+)
 
 def _scale_follows(
     text: str,
@@ -392,9 +420,12 @@ def _parse_spelled_scaled_component(
                 words[scale_index - 1].end,
             )
 
-            coefficient = parse_cardinal_value(
-                coefficient_span.extract(text)
-            )
+            coefficient_text = coefficient_span.extract(text)
+
+            if coefficient_text.casefold() == "a":
+                coefficient = 1
+            else:
+                coefficient = parse_cardinal_value(coefficient_text)
 
             if coefficient is None or not 0 < coefficient < 1_000:
                 return None
@@ -458,6 +489,67 @@ def _parse_spelled_remainder(
     return None
 
 
+def _remainder_has_conflicting_context(
+    text: str,
+    words: tuple[TextSpan, ...],
+    candidate: ParsedComponent,
+    next_index: int,
+) -> bool:
+    """Leave phrases and other numerical expressions for their own recognisers."""
+
+    span = candidate.part.span
+
+    # Existing digit-based exclusions.
+    if _REMAINDER_SUFFIX.match(text, span.end):
+        return True
+
+    # Written percentages, times and fractional expressions.
+    if _WRITTEN_SUFFIX.match(text, span.end):
+        return True
+
+    # Ordinary phrases involving the word "one".
+    if (
+        span.extract(text).casefold() == "one"
+        and _ONE_PHRASE.match(text, span.end)
+    ):
+        return True
+
+    # Expressions such as "one half" and "1 quarter".
+    if (
+        candidate.part.coefficient == 1
+        and _UNIT_FRACTION.match(text, span.end)
+    ):
+        return True
+
+    # Potential day-month-year dates.
+    if _DAY_MONTH_YEAR.match(text, span.start):
+        return True
+
+    # Check for ranges with spelled-out right endpoints.
+    right = next_index
+
+    if (
+        right < len(words)
+        and words[right].extract(text).casefold() == "to"
+    ):
+        right += 1
+
+    if right >= len(words):
+        return False
+
+    gap = text[span.end:words[right].start]
+
+    if not _REMAINDER_RANGE_GAP.fullmatch(gap):
+        return False
+
+    endpoint = words[right].extract(text)
+
+    if endpoint.casefold() == "a":
+        return _scale_follows(text, words, right)
+
+    return parse_cardinal_value(endpoint) is not None
+
+
 def _parse_remainder(
     text: str,
     words: tuple[TextSpan, ...],
@@ -499,7 +591,12 @@ def _parse_remainder(
     if _scale_follows(text, words, next_index - 1):
         return None
 
-    if _REMAINDER_SUFFIX.match(text, candidate.part.span.end):
+    if _remainder_has_conflicting_context(
+        text,
+        words,
+        candidate,
+        next_index,
+    ):
         return None
 
     if not candidate.is_unscaled or not can_follow_component(previous, candidate):
