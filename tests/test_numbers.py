@@ -15,6 +15,7 @@ from analysis.numbers import (
 )
 from analysis.passage import NumberExpression, TextSpan
 from analysis.words import extract_word_spans
+from analysis.numbers import parse_cardinal_value
 
 
 class TestDigitExpressions(TestCase):
@@ -424,3 +425,62 @@ class TestSpelledOutExpressions(TestCase):
         for text in ("", "No one.", "a book and a pen", "hundred million", "43", "first"):
             with self.subTest(text=text):
                 self.assertEqual(find_spelled_out_expressions(text), ())
+
+
+class TestCardinalValue(TestCase):
+
+    def test_zero_and_hyphenated_numbers(self):
+        self.assertEqual(
+            parse_cardinal_value("zero"),
+            0,
+        )
+
+        self.assertEqual(
+            parse_cardinal_value("Forty-three"),
+            43,
+        )
+
+    def test_hundreds_and_connectors(self):
+        self.assertEqual(
+            parse_cardinal_value("a hundred"),
+            100,
+        )
+
+        self.assertEqual(
+            parse_cardinal_value("two hundred and fifty"),
+            250,
+        )
+
+    def test_compound_coefficient(self):
+        self.assertEqual(
+            parse_cardinal_value("two hundred and fifty thousand"),
+            250_000,
+        )
+
+    def test_multiple_scales(self):
+        text = "two billion three hundred million five thousand and twenty"
+
+        self.assertEqual(
+            parse_cardinal_value(text),
+            2_300_005_020,
+        )
+
+    def test_reject_partial_matches(self):
+        for text in (
+            "",
+            "no one",
+            "about five",
+            "five people",
+            "five and ten",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_cardinal_value(text))
+
+    def test_reject_digits_and_mixed_input(self):
+        for text in (
+            "25",
+            "2 hundred",
+            "two hundred and 50",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_cardinal_value(text))
