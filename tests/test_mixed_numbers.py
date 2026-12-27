@@ -830,3 +830,156 @@ class TestDescendingScaleGroups(TestCase):
                 _, index = self.read_group("2 hundred" + gap + "50")
 
                 self.assertEqual(index, 2)
+
+    def check_boundary(self, prefix: str, *tails: str) -> None:
+        """Check that grouping stops before each supplied continuation."""
+
+        expected_index = len(extract_word_spans(prefix))
+
+        for tail in tails:
+            with self.subTest(tail=tail):
+                text = f"{prefix} {tail}"
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(
+                    number.span.extract(text),
+                    prefix,
+                )
+
+                self.assertEqual(index, expected_index)
+
+    def test_fraction_and_ratio_boundaries(self):
+        self.check_boundary(
+            "5 thousand",
+            "1/2",
+            "1 / 2",
+            "2:3",
+            "3 : 4",
+            "1⁄4",
+        )
+
+    def test_time_boundaries(self):
+        self.check_boundary(
+            "2 hundred",
+            "and 10:30",
+            "and 9 PM",
+            "8 a.m.",
+            "15:30:45",
+        )
+
+    def test_date_boundaries(self):
+        self.check_boundary(
+            "3 million",
+            "12/05/2026",
+            "12-05-2026",
+        )
+
+    def test_range_boundaries(self):
+        self.check_boundary(
+            "3 million",
+            "20–30",
+            "20-30",
+            "20 - 30",
+            "20 to 30",
+            "and 5 to 10",
+        )
+
+    def test_arithmetic_and_percentage_boundaries(self):
+        self.check_boundary(
+            "2 hundred",
+            "5 + 6",
+            "5×6",
+            "5 = 6",
+            "25 %",
+        )
+
+    def test_compound_boundaries(self):
+        self.check_boundary(
+            "2 million",
+            "5-year-old",
+            "5‑year-old",
+            "5–year-old",
+        )
+
+    def test_invalid_scale_does_not_lose_coefficient(self):
+        self.check_boundary(
+            "3 million 500 thousand",
+            "2 million",
+            "5 thousand",
+        )
+
+        self.check_boundary(
+            "5 thousand",
+            "25 hundred",
+            "1,500 hundred",
+        )
+
+    def test_reject_consecutive_scale_words(self):
+        for text in (
+            "2 hundred thousand",
+            "5 million billion",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(
+                        text,
+                        extract_word_spans(text),
+                    )
+                )
+
+    def test_keep_valid_prefix_before_consecutive_scales(self):
+        self.check_boundary(
+            "3 million",
+            "2 hundred thousand",
+        )
+
+    def test_no_restart_inside_fraction_or_time(self):
+        for text in (
+            "1/2 million",
+            "1 : 2 thousand",
+            "10:30 million",
+        ):
+            with self.subTest(text=text):
+                words = extract_word_spans(text)
+
+                self.assertIsNone(
+                    parse_scale_group(text, words, 1)
+                )
+
+    def test_ordinary_text_ends_group(self):
+        text = "3 million 500 thousand people attended 200 events."
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(
+            number.value,
+            Decimal("3500000"),
+        )
+
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "people",
+        )
+
+    def test_valid_remainder_before_punctuation(self):
+        for ending in (
+            ".",
+            ", then left",
+            ": details",
+            " to attend",
+            " among others",
+        ):
+            with self.subTest(ending=ending):
+                text = "2 hundred and 50" + ending
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal("250"))
+
+                self.assertEqual(
+                    number.span.extract(text),
+                    "2 hundred and 50",
+                )
+
+                self.assertEqual(index, 4)
