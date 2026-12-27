@@ -1065,13 +1065,11 @@ class TestDescendingScaleGroups(TestCase):
         )
         self.check_boundary("0 million", "five")
 
-    def test_spelled_scaled_components_stay_unread(self):
+    def test_invalid_spelled_scale_connectors(self):
         self.check_boundary(
             "3 million",
-            "five thousand",
             "and five thousand",
-            "five hundred thousand",
-            "nine hundred and ninety nine thousand",
+            "and twenty thousand",
         )
 
     def test_decimal_stops_spelled_remainder(self):
@@ -1101,6 +1099,128 @@ class TestDescendingScaleGroups(TestCase):
 
     def test_preserve_pure_cardinal_classification(self):
         text = "two hundred and fifty"
+
+        self.assertIsNone(
+            parse_scale_group(text, extract_word_spans(text))
+        )
+
+    def test_spelled_scaled_components(self):
+        for text, expected in (
+            ("3 million five thousand", "3005000"),
+            ("2 million five hundred thousand", "2500000"),
+            ("1 billion twenty million", "1020000000"),
+            ("3 million nine hundred and ninety nine thousand", "3999000"),
+        ):
+            with self.subTest(text=text):
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(number.span.extract(text), text)
+                self.assertEqual(number.as_expression().form, "mixed")
+                self.assertEqual(index, len(extract_word_spans(text)))
+
+    def test_hundred_with_and_without_larger_scale(self):
+        short, _ = self.read_group("2 million five hundred")
+        long, _ = self.read_group("2 million five hundred thousand")
+
+        self.assertEqual(short.value, Decimal("2000500"))
+        self.assertEqual(long.value, Decimal("2500000"))
+
+    def test_internal_and_in_scaled_coefficient(self):
+        text = "2 million five hundred and twenty-three thousand"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2523000"))
+
+    def test_multiple_spelled_scales(self):
+        text = "1 billion twenty million five thousand"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("1020005000"))
+
+    def test_digit_scale_after_spelled_scale(self):
+        text = "2 billion three million 500 thousand"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2003500000"))
+
+    def test_remainders_after_spelled_scale(self):
+        for ending in ("and twenty", "and 20", "twenty", "20"):
+            with self.subTest(ending=ending):
+                text = f"3 million five thousand {ending}"
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal("3005020"))
+                self.assertEqual(index, len(extract_word_spans(text)))
+
+    def test_spelled_scale_original_span(self):
+        text = "About 2 million\tTwenty-One  THOUSAND people."
+
+        number, index = self.read_group(text, 1)
+
+        self.assertEqual(number.value, Decimal("2021000"))
+        self.assertEqual(
+            number.span.extract(text),
+            "2 million\tTwenty-One  THOUSAND",
+        )
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "people",
+        )
+
+    def test_spelled_scale_signed_currency(self):
+        text = "-S$3 million five thousand and twenty"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("-3005020"))
+        self.assertEqual(number.currency, "S$")
+        self.assertEqual(number.as_expression().kind, "currency")
+
+    def test_repeated_and_ascending_spelled_scales(self):
+        self.check_boundary(
+            "3 million",
+            "five million",
+            "five billion",
+        )
+        self.check_boundary(
+            "3 million five thousand",
+            "two thousand",
+            "two million",
+        )
+
+    def test_invalid_spelled_scale_values(self):
+        self.check_boundary(
+            "3 million",
+            "zero thousand",
+            "five thousand million",
+        )
+        self.check_boundary("1.5 million", "five thousand")
+        self.check_boundary("0 million", "five thousand")
+
+    def test_spelled_scale_boundaries(self):
+        for gap in (", ", "\n", " + "):
+            with self.subTest(gap=gap):
+                text = "3 million" + gap + "five thousand"
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.span.extract(text), "3 million")
+                self.assertEqual(index, 2)
+
+    def test_spelled_scale_requires_complete_coefficient(self):
+        self.check_boundary(
+            "3 million",
+            "about five thousand",
+            "people five thousand",
+        )
+
+    def test_all_word_scales_remain_cardinals(self):
+        text = "three million five thousand"
 
         self.assertIsNone(
             parse_scale_group(text, extract_word_spans(text))
