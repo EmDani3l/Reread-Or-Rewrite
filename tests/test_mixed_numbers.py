@@ -9,6 +9,7 @@ from analysis.mixed_numbers import (
     NumberComponent,
     ParsedComponent,
     can_follow_component,
+    component_group_form,
     parse_digit_component,
     parse_digit_scale,
     parse_scale_group,
@@ -983,3 +984,150 @@ class TestDescendingScaleGroups(TestCase):
                 )
 
                 self.assertEqual(index, 4)
+
+
+class TestComponentGroupForm(TestCase):
+
+    def test_empty_group(self):
+        self.assertIsNone(component_group_form([]))
+
+    def test_digit_parser_keeps_default_form(self):
+        parsed = parse_digit_component("3 million")
+
+        if parsed is None:
+            self.fail("Expected a digit component")
+
+        self.assertEqual(
+            parsed.coefficient_form,
+            "digits",
+        )
+
+        self.assertEqual(
+            component_group_form([parsed]),
+            "mixed",
+        )
+
+    def test_plain_digits(self):
+        part = NumberComponent(
+            TextSpan(0, 3),
+            Decimal("250"),
+        )
+
+        digits = ParsedComponent(
+            part,
+            None,
+            None,
+            False,
+        )
+
+        self.assertEqual(
+            component_group_form([digits]),
+            "digits",
+        )
+
+    def test_spelled_out_remainder(self):
+        part = NumberComponent(
+            TextSpan(0, 5),
+            Decimal("50"),
+        )
+
+        words = ParsedComponent(
+            part,
+            None,
+            None,
+            False,
+            "spelled_out",
+        )
+
+        self.assertEqual(
+            component_group_form([words]),
+            "spelled_out",
+        )
+
+    def test_entirely_spelled_out_group(self):
+        # two hundred and fifty
+        first = NumberComponent(
+            TextSpan(0, 11),
+            Decimal("2"),
+            100,
+        )
+
+        last = NumberComponent(
+            TextSpan(16, 21),
+            Decimal("50"),
+        )
+
+        group = [
+            ParsedComponent(first, None, None, False, "spelled_out"),
+            ParsedComponent(last, None, None, False, "spelled_out"),
+        ]
+
+        self.assertEqual(
+            component_group_form(group),
+            "spelled_out",
+        )
+
+    def test_spelled_scale_with_digit_remainder(self):
+        # two hundred and 50
+        first = NumberComponent(
+            TextSpan(0, 11),
+            Decimal("2"),
+            100,
+        )
+
+        last = NumberComponent(
+            TextSpan(16, 18),
+            Decimal("50"),
+        )
+
+        group = [
+            ParsedComponent(first, None, None, False, "spelled_out"),
+            ParsedComponent(last, None, None, False),
+        ]
+
+        self.assertEqual(
+            component_group_form(group),
+            "mixed",
+        )
+
+    def test_digit_scale_with_spelled_remainder(self):
+        # 2 hundred and fifty
+        first = NumberComponent(
+            TextSpan(0, 9),
+            Decimal("2"),
+            100,
+        )
+
+        last = NumberComponent(
+            TextSpan(14, 19),
+            Decimal("50"),
+        )
+
+        group = [
+            ParsedComponent(first, None, None, False),
+            ParsedComponent(last, None, None, False, "spelled_out"),
+        ]
+
+        self.assertEqual(
+            component_group_form(group),
+            "mixed",
+        )
+
+    def test_no_scale_no_group(self):
+        # twenty 5
+        first = NumberComponent(
+            TextSpan(0, 6),
+            Decimal("20"),
+        )
+
+        last = NumberComponent(
+            TextSpan(7, 8),
+            Decimal("5"),
+        )
+
+        group = [
+            ParsedComponent(first, None, None, False, "spelled_out"),
+            ParsedComponent(last, None, None, False),
+        ]
+
+        self.assertIsNone(component_group_form(group))
