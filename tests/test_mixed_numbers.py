@@ -11,9 +11,11 @@ from analysis.mixed_numbers import (
     can_follow_component,
     parse_digit_component,
     parse_digit_scale,
+    parse_scale_group,
     scale_multiplier,
 )
 from analysis.passage import NumberExpression, TextSpan
+from analysis.words import extract_word_spans
 
 
 class TestNumberComponent(TestCase):
@@ -497,4 +499,173 @@ class TestComponentParsing(TestCase):
 
         self.assertFalse(
             self.follows("3 million", "0 thousand")
+        )
+
+
+class TestDescendingScaleGroups(TestCase):
+
+    def read_group(
+        self,
+        text: str,
+        start: int = 0,
+    ) -> tuple[MixedNumber, int]:
+        """Read a numerical group that is expected to be valid."""
+
+        result = parse_scale_group(
+            text,
+            extract_word_spans(text),
+            start,
+        )
+
+        if result is None:
+            self.fail(f"Expected a group at word {start} in {text!r}")
+
+        return result
+
+    def test_descending_pairs(self):
+        for text, expected in (
+            ("3 million 500 thousand", "3500000"),
+            ("2 billion 300 million", "2300000000"),
+            ("5 thousand 2 hundred", "5200"),
+            ("2 billion 5 thousand", "2000005000"),
+        ):
+            with self.subTest(text=text):
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(number.span.extract(text), text)
+                self.assertEqual(index, 4)
+
+    def test_all_four_scales(self):
+        text = "2 billion 300 million 450 thousand 2 hundred"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2300450200"))
+        self.assertEqual(index, 8)
+
+    def test_original_offsets_and_next_word(self):
+        text = "About 3 million 500 thousand people arrived."
+
+        number, index = self.read_group(text, 1)
+
+        self.assertEqual(number.span, TextSpan(6, 28))
+
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "people",
+        )
+
+    def test_rejected_pair_can_start_next_group(self):
+        text = "3 million 500 thousand 2 million 4 thousand"
+
+        first, index = self.read_group(text)
+
+        self.assertEqual(
+            first.span.extract(text),
+            "3 million 500 thousand",
+        )
+
+        self.assertEqual(index, 4)
+
+        second, end = self.read_group(text, index)
+
+        self.assertEqual(second.value, Decimal("2004000"))
+        self.assertEqual(end, 8)
+
+    def test_incompatible_pairs_stay_unread(self):
+        for tail in (
+            "5 thousand",
+            "2 million",
+            "10 hundred",
+            "0 hundred",
+            "+2 hundred",
+        ):
+            with self.subTest(tail=tail):
+                text = "3 thousand " + tail
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(
+                    number.span.extract(text),
+                    "3 thousand",
+                )
+
+                self.assertEqual(index, 2)
+
+    def test_coefficient_limit(self):
+        text = "2 million 1,000 thousand"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2000000"))
+        self.assertEqual(index, 2)
+
+    def test_spaces_and_tabs(self):
+        text = "2 MILLION \t 300 thousand"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("2300000"))
+        self.assertEqual(number.span.extract(text), text)
+        self.assertEqual(index, 4)
+
+    def test_group_boundaries(self):
+        for gap in (", ", "\n", " and ", " + "):
+            with self.subTest(gap=gap):
+                text = "3 million" + gap + "500 thousand"
+
+                number, index = self.read_group(text)
+
+                self.assertEqual(
+                    number.span.extract(text),
+                    "3 million",
+                )
+
+                self.assertEqual(index, 2)
+
+    def test_signed_currency_and_decimal(self):
+        text = "-S$2 million 500.5 thousand 2 hundred"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("-2500500"))
+        self.assertEqual(number.currency, "S$")
+        self.assertTrue(number.has_decimal)
+        self.assertEqual(index, 4)
+
+    def test_single_pair_matches_simple_parser(self):
+        text = "-S$1.25 million"
+
+        number, index = self.read_group(text)
+
+        self.assertEqual(number, parse_digit_scale(text))
+        self.assertEqual(index, 2)
+
+    def test_invalid_start(self):
+        for text in (
+            "",
+            "250",
+            "5 apples",
+            "one million",
+            "1,25 million",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(
+                        text,
+                        extract_word_spans(text),
+                    )
+                )
+
+    def test_long_sum_is_exact(self):
+        digits = "12345678901234567890123456789"
+
+        number, _ = self.read_group(
+            f"{digits} million 1 thousand"
+        )
+
+        self.assertEqual(
+            number.value,
+            Decimal(digits + "001000"),
         )
