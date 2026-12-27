@@ -6,6 +6,7 @@ from unittest import TestCase
 
 from analysis.mixed_numbers import NumberComponent, ParsedComponent
 from analysis.mixed_ranges import (
+    EndpointResolution,
     MixedNumberRange,
     RangeEndpoint,
     _endpoint_span,
@@ -13,6 +14,7 @@ from analysis.mixed_ranges import (
     _parse_mixed_endpoint,
     _parse_spelled_endpoint,
     parse_range_endpoint,
+    resolve_range_endpoints,
 )
 from analysis.passage import TextSpan
 
@@ -1088,3 +1090,287 @@ class TestRangeEndpointParsing(TestCase):
             (first.span, second.span),
         )
         self.assertEqual(result.as_expression().span, result.span)
+
+
+class TestEndpointResolution(TestCase):
+    def read(self, text: str) -> RangeEndpoint:
+        endpoint = parse_range_endpoint(text)
+
+        if endpoint is None:
+            self.fail(f"Could not parse {text!r}")
+
+        return endpoint
+
+    def resolve(
+        self,
+        left: str,
+        right: str,
+        *,
+        is_dash: bool = False,
+    ) -> EndpointResolution:
+        result = resolve_range_endpoints(
+            self.read(left),
+            self.read(right),
+            is_dash=is_dash,
+        )
+
+        if result is None:
+            self.fail(f"Unexpected exclusion for {left!r}, {right!r}")
+
+        return result
+
+    def test_inherit_all_scales(self):
+        for left, right, scale in (
+            ("3", "five hundred", 100),
+            ("500", "800 thousand", 1_000),
+            ("two", "5 million", 1_000_000),
+            ("2", "5 billion", 1_000_000_000),
+        ):
+            with self.subTest(right=right):
+                result = self.resolve(left, right)
+
+                self.assertEqual(result.status, "resolved")
+                self.assertEqual(
+                    result.first.value,
+                    self.read(left).value * scale,
+                )
+                self.assertEqual(result.first.scale, scale)
+                self.assertTrue(result.first.scale_inherited)
+                self.assertFalse(result.second.scale_inherited)
+
+    def test_signed_decimal_and_zero(self):
+        for left, right, expected in (
+            ("-5", "-2 million", "-5000000"),
+            ("-2", "5 million", "-2000000"),
+            ("0.00", "2.50 million", "0"),
+            ("2.50", "3.75 million", "2500000"),
+        ):
+            with self.subTest(left=left):
+                result = self.resolve(left, right)
+
+                self.assertEqual(result.first.value, Decimal(expected))
+                self.assertTrue(result.first.scale_inherited)
+                self.assertEqual(result.first.has_decimal, "." in left)
+
+    def test_explicit_scales_preserve_direction(self):
+        for left, right in (
+            ("500 thousand", "2 million"),
+            ("5 million", "2 million"),
+            ("2 million", "two million"),
+        ):
+            with self.subTest(left=left):
+                result = self.resolve(left, right)
+
+                self.assertEqual(result.status, "resolved")
+                self.assertEqual(result.first, self.read(left))
+                self.assertEqual(result.second, self.read(right))
+
+    def test_complex_explicit_endpoints(self):
+        result = self.resolve(
+            "2 million 500 thousand",
+            "3 million 750 thousand",
+        )
+
+        self.assertEqual(result.status, "resolved")
+        self.assertEqual(result.first.value, Decimal(2_500_000))
+        self.assertEqual(result.second.value, Decimal(3_750_000))
+        self.assertIsNone(result.first.scale)
+        self.assertIsNone(result.second.scale)
+
+    def test_no_reverse_inheritance(self):
+        result = self.resolve("2 million", "5")
+
+        self.assertEqual(result.reason, "reverse_scale_inheritance")
+
+    def test_complex_scale_is_not_shared(self):
+        for right in (
+            "3 million 500 thousand",
+            "two hundred and fifty",
+        ):
+            with self.subTest(right=right):
+                result = self.resolve("2", right)
+
+                self.assertEqual(
+                    result.reason,
+                    "complex_scale_inheritance",
+                )
+
+    def test_coefficient_limit(self):
+        for left in ("1,000", "-1,000", "500,000"):
+            with self.subTest(left=left):
+                result = self.resolve(left, "2 million")
+
+                self.assertEqual(
+                    result.reason,
+                    "coefficient_too_large",
+                )
+
+        self.assertEqual(
+            self.resolve("-999", "999 thousand").status,
+            "resolved",
+        )
+
+    def test_non_ascending_inheritance(self):
+        for left, right in (
+            ("500", "2 million"),
+            ("5", "5 million"),
+            ("-2", "-5 million"),
+        ):
+            with self.subTest(left=left):
+                result = self.resolve(left, right)
+
+                self.assertEqual(result.status, "ambiguous")
+                self.assertEqual(
+                    result.reason,
+                    "non_ascending_inheritance",
+                )
+
+    def test_dash_requires_strict_ascent(self):
+        self.assertEqual(
+            self.resolve("2", "5 million", is_dash=True).status,
+            "resolved",
+        )
+
+        for left in ("5 million", "6 million"):
+            with self.subTest(left=left):
+                result = self.resolve(
+                    left,
+                    "5 million",
+                    is_dash=True,
+                )
+
+                self.assertEqual(result.reason, "non_ascending_dash")
+
+    def test_currency_sharing_in_both_directions(self):
+        for symbol in ("$", "S$", "£", "€", "¥"):
+            with self.subTest(symbol=symbol):
+                a = self.resolve(symbol + "2", "5 million")
+                b = self.resolve("2", symbol + "5 million")
+
+                for result in (a, b):
+                    self.assertEqual(result.first.currency, symbol)
+                    self.assertEqual(result.second.currency, symbol)
+                    self.assertEqual(
+                        result.first.value,
+                        Decimal(2_000_000),
+                    )
+
+                self.assertTrue(a.second.currency_inherited)
+                self.assertFalse(a.first.currency_inherited)
+                self.assertTrue(b.first.currency_inherited)
+                self.assertFalse(b.second.currency_inherited)
+
+    def test_matching_or_absent_currencies(self):
+        for prefix in ("", "$"):
+            with self.subTest(prefix=prefix):
+                result = self.resolve(
+                    prefix + "2 million",
+                    prefix + "5 million",
+                )
+
+                self.assertEqual(result.status, "resolved")
+                self.assertFalse(result.first.currency_inherited)
+                self.assertFalse(result.second.currency_inherited)
+
+    def test_conflicting_currencies(self):
+        for right in ("£5 million", "S$5 million"):
+            with self.subTest(right=right):
+                result = self.resolve("$2", right)
+
+                self.assertEqual(
+                    result.reason,
+                    "incompatible_currencies",
+                )
+                self.assertEqual(result.first.value, Decimal(2))
+                self.assertFalse(result.first.scale_inherited)
+
+    def test_ambiguity_keeps_original_objects(self):
+        first = self.read("$500")
+        second = self.read("2 million")
+
+        result = resolve_range_endpoints(first, second)
+
+        if result is None:
+            self.fail("Expected an ambiguous resolution")
+
+        self.assertEqual(result.status, "ambiguous")
+        self.assertIs(result.first, first)
+        self.assertIs(result.second, second)
+        self.assertIsNone(result.second.currency)
+
+    def test_exclude_ordinary_ranges(self):
+        for left, right in (
+            ("2", "5"),
+            ("two", "five"),
+            ("two million", "five million"),
+        ):
+            with self.subTest(left=left):
+                self.assertIsNone(
+                    resolve_range_endpoints(
+                        self.read(left),
+                        self.read(right),
+                    )
+                )
+
+    def test_prevent_repeated_inheritance(self):
+        for left, right in (
+            ("2", "5 million"),
+            ("$2 million", "5 million"),
+        ):
+            with self.subTest(left=left):
+                result = self.resolve(left, right)
+
+                self.assertEqual(result.status, "resolved")
+
+                self.assertIsNone(
+                    resolve_range_endpoints(
+                        result.first,
+                        result.second,
+                    )
+                )
+
+    def test_resolved_pair_fits_range_model(self):
+        text = "$2 to 5 million"
+
+        first = parse_range_endpoint(
+            text,
+            TextSpan(0, 2),
+        )
+
+        second = parse_range_endpoint(
+            text,
+            TextSpan(6, len(text)),
+        )
+
+        if first is None or second is None:
+            self.fail("Expected both endpoints to parse")
+
+        result = resolve_range_endpoints(first, second)
+
+        if result is None:
+            self.fail("Expected endpoints to resolve")
+
+        self.assertEqual(result.status, "resolved")
+        self.assertEqual(result.first.components, first.components)
+        self.assertEqual(
+            result.first.components[0].part.multiplier,
+            1,
+        )
+        self.assertEqual(result.first.form, "digits")
+
+        # Verify the original endpoints remain unchanged.
+        self.assertEqual(first.value, Decimal(2))
+        self.assertIsNone(second.currency)
+
+        pair = MixedNumberRange(
+            first=result.first,
+            second=result.second,
+            connector_span=TextSpan(3, 5),
+            format_type="to",
+        )
+
+        self.assertEqual(pair.span.extract(text), text)
+        self.assertEqual(
+            pair.excluded_spans,
+            (first.span, second.span),
+        )
