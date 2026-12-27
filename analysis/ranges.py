@@ -7,9 +7,9 @@ from decimal import Decimal
 from itertools import pairwise
 
 from .numbers import (
-    classify_digit_expression,
     find_digit_expressions,
     find_spelled_out_expressions,
+    parse_digit_parts,
 )
 from .passage import NumberExpression, SpecialNumberExpression, TextSpan
 from .references import References, find_references
@@ -35,28 +35,20 @@ def parse_digit_endpoint(
     text: str,
     span: TextSpan,
 ) -> DigitEndpoint | None:
-    """Parse one complete candidate, preserving its position and written scale."""
+    """Parse a complete digit-based endpoint while preserving its position."""
 
-    number = classify_digit_expression(text, span)
+    parts = parse_digit_parts(text, span)
 
-    if number is None:
+    if parts is None:
         return None
 
-    raw = span.extract(text)
-
-    match = re.search(CURRENCY_PREFIX, raw)
-    currency = match.group() if match else None
-
-    if currency is not None:
-        raw = raw.replace(currency, "", 1)
-
-    value = Decimal(raw.replace(",", "").removesuffix("%"))
+    value, currency, is_percentage = parts
 
     return DigitEndpoint(
         span,
         value,
         currency,
-        number.kind == "percentage",
+        is_percentage,
     )
 
 
