@@ -114,11 +114,25 @@ class MixedNumber:
         )
 
 
-def parse_digit_scale(
+@dataclass(frozen=True)
+class ParsedComponent:
+    """An unsigned numerical part plus the formatting of its coefficient."""
+
+    part: NumberComponent
+    sign: str | None
+    currency: str | None
+    has_decimal: bool
+
+    @property
+    def is_unscaled(self) -> bool:
+        return self.part.multiplier == 1
+
+
+def parse_digit_component(
     text: str,
     span: TextSpan | None = None,
-) -> MixedNumber | None:
-    """Parse exactly one digit expression followed by one scale word."""
+) -> ParsedComponent | None:
+    """Parse one digit coefficient with an optional scale word."""
 
     if span is None:
         if not text:
@@ -129,20 +143,22 @@ def parse_digit_scale(
     raw = span.extract(text)
 
     match = re.fullmatch(
-        r"(?P<number>\S+)[ \t]+(?P<scale>\S+)",
+        r"(?P<number>\S+)(?:[ \t]+(?P<scale>\S+))?",
         raw,
     )
 
     if match is None:
         return None
 
-    # Check whether the second word is a supported numerical scale.
-    multiplier = scale_multiplier(match["scale"])
+    # An omitted scale represents an unscaled numerical component.
+    scale = match["scale"]
+
+    multiplier = 1 if scale is None else scale_multiplier(scale)
 
     if multiplier is None:
         return None
 
-    # Convert the relative digit positions into original passage positions.
+    # Preserve the digit component's original passage positions.
     digit_span = TextSpan(
         span.start,
         span.start + match.end("number"),
@@ -155,20 +171,68 @@ def parse_digit_scale(
 
     value, currency, is_percentage = parts
 
-    # Percentage coefficients are unsupported for mixed expressions.
     if is_percentage:
         return None
 
-    # Calculate the unsigned component before restoring its original sign.
-    component = NumberComponent(
-        span,
-        value.copy_abs(),
-        multiplier,
+    # Preserve explicit signs and decimal notation.
+    written = match["number"]
+
+    return ParsedComponent(
+        part=NumberComponent(
+            span,
+            value.copy_abs(),
+            multiplier,
+        ),
+        sign=written[0] if written[0] in "+-" else None,
+        currency=currency,
+        has_decimal="." in written,
     )
 
+
+def can_follow_component(
+    previous: ParsedComponent,
+    candidate: ParsedComponent,
+) -> bool:
+    """Check the two components only. The caller checks the text between them."""
+
+    # Decimal components and unscaled remainders terminate a group.
+    if previous.is_unscaled or previous.has_decimal:
+        return False
+
+    # Signs and currencies are only allowed on the first component.
+    if candidate.sign is not None or candidate.currency is not None:
+        return False
+
+    left = previous.part
+    right = candidate.part
+
+    return (
+        left.coefficient > 0
+        and 0 < right.coefficient < 1_000
+        and right.multiplier < left.multiplier
+        and right.value < left.multiplier
+    )
+
+
+def parse_digit_scale(
+    text: str,
+    span: TextSpan | None = None,
+) -> MixedNumber | None:
+    """Parse exactly one digit expression followed by one scale word."""
+
+    parsed = parse_digit_component(text, span)
+
+    if parsed is None or parsed.is_unscaled:
+        return None
+
+    value = parsed.part.value
+
+    if parsed.sign == "-":
+        value = value.copy_negate()
+
     return MixedNumber(
-        span=span,
-        value=component.value.copy_sign(value),
-        currency=currency,
-        has_decimal="." in match["number"],
+        span=parsed.part.span,
+        value=value,
+        currency=parsed.currency,
+        has_decimal=parsed.has_decimal,
     )
