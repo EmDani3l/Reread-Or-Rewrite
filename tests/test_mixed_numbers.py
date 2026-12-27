@@ -2166,3 +2166,145 @@ class TestMixedNumberExclusions(TestCase):
                         text,
                         excluded_spans=(span,),
                     )
+
+
+class TestMixedNumberBoundaries(TestCase):
+    def check_scan(self, text: str, *expected: str) -> None:
+        numbers = find_mixed_numbers(text)
+
+        self.assertEqual(
+            [number.span.extract(text) for number in numbers],
+            list(expected),
+        )
+
+    def test_fraction_denominators(self):
+        for text in (
+            "1/2 million",
+            "1 / 2 million",
+            "1⁄2 million",
+            "1∕2 million",
+        ):
+            with self.subTest(text=text):
+                self.check_scan(text)
+
+    def test_ratios_and_times(self):
+        for text in (
+            "2:3 million",
+            "2 ∶ 3 million",
+            "10:30 thousand",
+        ):
+            with self.subTest(text=text):
+                self.check_scan(text)
+
+    def test_date_fragments(self):
+        self.check_scan("Recorded on 2026-12-25 million.")
+        self.check_scan("Recorded on 25/12/2026 million.")
+
+    def test_shared_scale_dashes(self):
+        for text in (
+            "2–5 million",
+            "$2–5 million",
+            "2-5 million",
+            "2 – 5 million",
+        ):
+            with self.subTest(text=text):
+                self.check_scan(text)
+
+    def test_shared_scale_written_connectors(self):
+        self.check_scan("From 2 to 5 million users.")
+        self.check_scan("Between 2 AND 5 million users.")
+
+    def test_explicit_range_endpoints(self):
+        for text in (
+            "From 2 million to 5 million.",
+            "Between 2 million and 5 million.",
+            "2 million – 5 million",
+        ):
+            with self.subTest(text=text):
+                self.check_scan(
+                    text,
+                    "2 million",
+                    "5 million",
+                )
+
+    def test_ordinary_connectors(self):
+        self.check_scan(
+            "It rose to 5 million.",
+            "5 million",
+        )
+        self.check_scan(
+            "Total: 3 million.",
+            "3 million",
+        )
+        self.check_scan(
+            "We counted 2 million and 50.",
+            "2 million and 50",
+        )
+
+    def test_identifier_fragments(self):
+        for text in (
+            "report_5 million",
+            "v2.3 million",
+            "A300 million",
+        ):
+            with self.subTest(text=text):
+                self.check_scan(text)
+
+    def test_punctuation_separates_amounts(self):
+        for gap in (", ", ". ", "; ", "\n", "\r\n"):
+            with self.subTest(gap=gap):
+                self.check_scan(
+                    "3 million" + gap + "500 thousand and 20",
+                    "3 million",
+                    "500 thousand and 20",
+                )
+
+    def test_horizontal_whitespace_keeps_one_group(self):
+        text = "3 million\t500 thousand  and 20"
+
+        self.check_scan(text, text)
+
+    def test_independent_amount_after_rejected_start(self):
+        self.check_scan(
+            "Ignore 1/2 million, then count 4 thousand.",
+            "4 thousand",
+        )
+
+    def test_no_one_before_valid_article(self):
+        self.check_scan(
+            "No one expected a million 500 thousand visitors.",
+            "a million 500 thousand",
+        )
+
+    def test_sentence_after_digit(self):
+        self.check_scan(
+            "The year was 2026. 3 million attended.",
+            "3 million",
+        )
+
+    def test_exclusion_resets_left_context(self):
+        text = "2–5 million"
+
+        numbers = find_mixed_numbers(
+            text,
+            excluded_spans=(TextSpan(0, 2),),
+        )
+
+        self.assertEqual(
+            [n.span.extract(text) for n in numbers],
+            ["5 million"],
+        )
+
+    def test_and_before_an_independent_scale(self):
+        self.check_scan(
+            "They reported 3 million and 500 thousand.",
+            "3 million",
+            "500 thousand",
+        )
+
+    def test_parentheses_do_not_join_amounts(self):
+        self.check_scan(
+            "2 million (500 thousand)",
+            "2 million",
+            "500 thousand",
+        )
