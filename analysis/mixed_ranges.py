@@ -5,9 +5,15 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Literal, get_args
 
-from .mixed_numbers import ParsedComponent, parse_digit_component
+from .mixed_numbers import (
+    NumberComponent,
+    ParsedComponent,
+    parse_digit_component,
+    scale_multiplier,
+)
+from .numbers import parse_cardinal_value
 from .passage import SpecialNumberExpression, TextSpan
-from .words import CURRENCY_PREFIX
+from .words import CURRENCY_PREFIX, extract_word_spans
 
 
 EndpointForm = Literal["digits", "spelled_out", "mixed"]
@@ -323,4 +329,134 @@ def _parse_digit_endpoint(
         currency=component.currency,
         has_decimal=component.has_decimal,
         components=(component,),
+    )
+
+
+def _spelled_group_ends(
+    fragment: str,
+    words: tuple[TextSpan, ...],
+) -> list[tuple[int, int]]:
+    """Return each group's exclusive word index and multiplier."""
+    ends: list[tuple[int, int]] = []
+    hundred_end = None
+
+    for index, word in enumerate(words, start=1):
+        multiplier = scale_multiplier(word.extract(fragment).casefold())
+
+        if multiplier == 100:
+            hundred_end = index
+
+        elif multiplier is not None and multiplier >= 1_000:
+            # In "two hundred and fifty thousand",
+            # 250 is one coefficient.
+            ends.append((index, multiplier))
+            hundred_end = None
+
+    # A hundred in the final, sub-thousand part
+    # stands on its own.
+    if hundred_end is not None:
+        ends.append((hundred_end, 100))
+
+    # Include any remaining unscaled number words.
+    if not ends or ends[-1][0] < len(words):
+        ends.append((len(words), 1))
+
+    return ends
+
+
+def _parse_spelled_endpoint(
+    text: str,
+    span: TextSpan | None = None,
+) -> RangeEndpoint | None:
+    """Recognise one complete English cardinal and retain its written parts."""
+    original = _endpoint_span(text, span)
+
+    if original is None:
+        return None
+
+    fragment = original.extract(text)
+    value = parse_cardinal_value(fragment)
+
+    if value is None:
+        return None
+
+    words = extract_word_spans(fragment)
+
+    if not words:
+        return None
+
+    components: list[ParsedComponent] = []
+    total = Decimal(0)
+    start = 0
+
+    groups = _spelled_group_ends(fragment, words)
+
+    for end, multiplier in groups:
+        # Leave a connecting "and" in the gap between components.
+        if start and words[start].extract(fragment).casefold() == "and":
+            start += 1
+
+        if start >= end:
+            return None
+
+        local = TextSpan(
+            words[start].start,
+            words[end - 1].end,
+        )
+
+        # Reuse the original value for a single-component endpoint.
+        group_value = value
+
+        if len(groups) > 1:
+            group_value = parse_cardinal_value(local.extract(fragment))
+
+        if group_value is None:
+            return None
+
+        coefficient, remainder = divmod(
+            Decimal(group_value),
+            multiplier,
+        )
+
+        if remainder:
+            return None
+
+        # Translate local positions back into the original passage.
+        absolute = TextSpan(
+            original.start + local.start,
+            original.start + local.end,
+        )
+
+        components.append(
+            ParsedComponent(
+                part=NumberComponent(
+                    absolute,
+                    coefficient,
+                    multiplier,
+                ),
+                sign=None,
+                currency=None,
+                has_decimal=False,
+                coefficient_form="spelled_out",
+            )
+        )
+
+        total += coefficient * multiplier
+        start = end
+
+    # Verify that component extraction preserved the original value.
+    if total != value:
+        return None
+
+    scale = None
+
+    if len(components) == 1 and not components[0].is_unscaled:
+        scale = components[0].part.multiplier
+
+    return RangeEndpoint(
+        span=original,
+        value=Decimal(value),
+        form="spelled_out",
+        scale=scale,
+        components=tuple(components),
     )
