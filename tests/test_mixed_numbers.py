@@ -7,6 +7,9 @@ from unittest import TestCase
 from analysis.mixed_numbers import (
     MixedNumber,
     NumberComponent,
+    ParsedComponent,
+    can_follow_component,
+    parse_digit_component,
     parse_digit_scale,
     scale_multiplier,
 )
@@ -344,4 +347,154 @@ class TestDigitScale(TestCase):
             "1 to 2 million",
             "about 5 million",
             "5 million dollars",
+        )
+
+
+class TestComponentParsing(TestCase):
+
+    def component(self, raw: str) -> ParsedComponent:
+        """Parse one component that is expected to be valid."""
+
+        result = parse_digit_component(raw)
+
+        if result is None:
+            self.fail(f"Expected a valid component for {raw!r}")
+
+        return result
+
+    def follows(self, first: str, second: str) -> bool:
+        """Check whether two components are numerically compatible."""
+
+        return can_follow_component(
+            self.component(first),
+            self.component(second),
+        )
+
+    def test_scaled_component(self):
+        parsed = self.component("3 million")
+
+        self.assertEqual(parsed.part.coefficient, Decimal("3"))
+        self.assertEqual(parsed.part.multiplier, 1_000_000)
+        self.assertEqual(parsed.part.value, Decimal("3000000"))
+        self.assertFalse(parsed.is_unscaled)
+
+    def test_unscaled_remainder(self):
+        parsed = self.component("250")
+
+        self.assertTrue(parsed.is_unscaled)
+        self.assertEqual(parsed.part.value, Decimal("250"))
+
+        self.assertIsNone(parse_digit_scale("250"))
+
+    def test_sign_and_currency(self):
+        parsed = self.component("-S$1,250.50 thousand")
+
+        self.assertEqual(parsed.sign, "-")
+        self.assertEqual(parsed.currency, "S$")
+        self.assertTrue(parsed.has_decimal)
+
+        self.assertEqual(
+            parsed.part.coefficient,
+            Decimal("1250.50"),
+        )
+
+        self.assertEqual(
+            parsed.part.value,
+            Decimal("1250500"),
+        )
+
+    def test_explicit_plus(self):
+        self.assertEqual(self.component("+5").sign, "+")
+        self.assertIsNone(self.component("5").sign)
+
+    def test_original_offsets(self):
+        text = "3 million 500 thousand"
+
+        span = TextSpan(10, len(text))
+
+        parsed = parse_digit_component(text, span)
+
+        if parsed is None:
+            self.fail("Expected the second component")
+
+        self.assertEqual(parsed.part.span, span)
+
+        self.assertEqual(
+            parsed.part.span.extract(text),
+            "500 thousand",
+        )
+
+    def test_reject_invalid_candidates(self):
+        for raw in (
+            "",
+            "1,25",
+            "10%",
+            "5 apples",
+            "5\nmillion",
+            "2 hundred thousand",
+        ):
+            with self.subTest(raw=raw):
+                self.assertIsNone(parse_digit_component(raw))
+
+    def test_descending_and_skipped_scales(self):
+        self.assertTrue(self.follows("3 million", "500 thousand"))
+        self.assertTrue(self.follows("2 billion", "5 thousand"))
+        self.assertTrue(self.follows("-S$5 thousand", "250"))
+
+    def test_reject_repeated_and_increasing_scales(self):
+        self.assertFalse(self.follows("3 million", "5 million"))
+        self.assertFalse(self.follows("5 thousand", "2 million"))
+
+    def test_coefficient_limit(self):
+        self.assertTrue(
+            self.follows("1,500 million", "999 thousand")
+        )
+
+        self.assertFalse(
+            self.follows("2 million", "1,000 thousand")
+        )
+
+    def test_value_limit(self):
+        self.assertTrue(self.follows("5 thousand", "9 hundred"))
+        self.assertFalse(self.follows("5 thousand", "10 hundred"))
+
+        self.assertTrue(self.follows("2 hundred", "99"))
+        self.assertFalse(self.follows("2 hundred", "100"))
+
+    def test_reject_later_signs_and_currencies(self):
+        for raw in (
+            "+500 thousand",
+            "-500 thousand",
+            "$500 thousand",
+            "S$50",
+        ):
+            with self.subTest(raw=raw):
+                self.assertFalse(self.follows("$3 million", raw))
+
+    def test_decimal_ends_group(self):
+        self.assertTrue(
+            self.follows("2 million", "500.5 thousand")
+        )
+
+        self.assertFalse(
+            self.follows("500.5 thousand", "20")
+        )
+
+        self.assertFalse(
+            self.follows("2.0 million", "500 thousand")
+        )
+
+    def test_unscaled_value_ends_group(self):
+        self.assertTrue(self.follows("5 thousand", "250"))
+        self.assertFalse(self.follows("250", "30"))
+
+    def test_zero_is_standalone_only(self):
+        self.assertIsNotNone(parse_digit_scale("0 million"))
+
+        self.assertFalse(
+            self.follows("0 million", "500 thousand")
+        )
+
+        self.assertFalse(
+            self.follows("3 million", "0 thousand")
         )
