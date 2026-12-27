@@ -5,7 +5,12 @@ from decimal import Decimal
 from unittest import TestCase
 
 from analysis.mixed_numbers import NumberComponent, ParsedComponent
-from analysis.mixed_ranges import MixedNumberRange, RangeEndpoint
+from analysis.mixed_ranges import (
+    MixedNumberRange,
+    RangeEndpoint,
+    _endpoint_span,
+    _parse_digit_endpoint,
+)
 from analysis.passage import TextSpan
 
 
@@ -397,3 +402,211 @@ class TestMixedRangeModels(TestCase):
                 endpoint,
                 components=parts[::-1],
             )
+
+
+class TestDigitRangeEndpoints(TestCase):
+    def read_digit(
+        self,
+        text: str,
+        span: TextSpan | None = None,
+    ) -> RangeEndpoint:
+        endpoint = _parse_digit_endpoint(text, span)
+
+        if endpoint is None:
+            self.fail(f"Expected a digit endpoint for {text!r}")
+
+        return endpoint
+
+    def test_trim_horizontal_whitespace(self):
+        text = " \t2  million\t "
+
+        span = _endpoint_span(text)
+
+        self.assertEqual(span, TextSpan(2, 12))
+
+    def test_empty_candidates(self):
+        for text in ("", " ", "\t", "  \t "):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    _parse_digit_endpoint(text)
+                )
+
+        self.assertIsNone(
+            _parse_digit_endpoint("5   7", TextSpan(1, 4))
+        )
+
+    def test_line_breaks_are_boundaries(self):
+        for text in (
+            "\n25",
+            "25\r\n",
+            "2\n5",
+            "2\r5",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(_endpoint_span(text))
+
+    def test_invalid_supplied_spans(self):
+        for span in (
+            TextSpan(-1, 1),
+            TextSpan(0, 0),
+            TextSpan(2, 1),
+            TextSpan(0, 3),
+        ):
+            with self.subTest(span=span):
+                with self.assertRaises(ValueError):
+                    _parse_digit_endpoint("25", span)
+
+    def test_zero_and_large_coefficients(self):
+        for text, expected in (
+            ("0", "0"),
+            ("25", "25"),
+            ("1,000", "1000"),
+            ("1,500,000", "1500000"),
+        ):
+            with self.subTest(text=text):
+                endpoint = self.read_digit(text)
+
+                self.assertEqual(
+                    endpoint.value,
+                    Decimal(expected),
+                )
+                self.assertEqual(endpoint.form, "digits")
+                self.assertIsNone(endpoint.scale)
+                self.assertFalse(endpoint.has_decimal)
+
+    def test_explicit_signs(self):
+        for text, sign in (
+            ("25", None),
+            ("+25", "+"),
+            ("-25", "-"),
+        ):
+            with self.subTest(text=text):
+                endpoint = self.read_digit(text)
+                component, = endpoint.components
+
+                self.assertEqual(endpoint.value, Decimal(text))
+                self.assertEqual(component.sign, sign)
+                self.assertEqual(
+                    component.part.coefficient,
+                    Decimal("25"),
+                )
+
+    def test_decimal_formatting(self):
+        for text in (
+            "2.5",
+            "2.50",
+            "2.00",
+            "0.00",
+        ):
+            with self.subTest(text=text):
+                endpoint = self.read_digit(text)
+
+                self.assertTrue(endpoint.has_decimal)
+                self.assertEqual(
+                    endpoint.value,
+                    Decimal(text),
+                )
+                self.assertEqual(
+                    endpoint.span.extract(text),
+                    text,
+                )
+
+    def test_currency_symbols(self):
+        for symbol in ("$", "S$", "£", "€", "¥"):
+            with self.subTest(symbol=symbol):
+                endpoint = self.read_digit(symbol + "500")
+
+                self.assertEqual(endpoint.currency, symbol)
+                self.assertFalse(endpoint.currency_inherited)
+                self.assertFalse(endpoint.scale_inherited)
+
+    def test_signed_grouped_currency_in_passage(self):
+        text = "from \t-S$1,250.50  to S$2,000"
+
+        candidate = TextSpan(4, text.index("to"))
+
+        endpoint = self.read_digit(text, candidate)
+        component, = endpoint.components
+
+        self.assertEqual(
+            endpoint.value,
+            Decimal("-1250.50"),
+        )
+        self.assertEqual(endpoint.currency, "S$")
+        self.assertEqual(
+            endpoint.span.extract(text),
+            "-S$1,250.50",
+        )
+        self.assertEqual(component.part.span, endpoint.span)
+        self.assertEqual(component.sign, "-")
+        self.assertTrue(endpoint.has_decimal)
+
+    def test_selected_occurrence_keeps_its_position(self):
+        text = "25 earlier, then 25 again"
+
+        start = text.rindex("25")
+        span = TextSpan(start, start + 2)
+
+        endpoint = self.read_digit(text, span)
+
+        self.assertEqual(endpoint.span, span)
+        self.assertEqual(
+            endpoint.components[0].part.span,
+            span,
+        )
+
+    def test_endpoint_is_isolated_from_connector(self):
+        text = "2–5 million"
+
+        endpoint = self.read_digit(
+            text,
+            TextSpan(0, 1),
+        )
+
+        self.assertEqual(endpoint.value, Decimal("2"))
+        self.assertIsNone(endpoint.scale)
+        self.assertFalse(endpoint.scale_inherited)
+
+    def test_reject_other_endpoint_forms(self):
+        for text in (
+            "five",
+            "two hundred",
+            "2 million",
+            "S$2.50 billion",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    _parse_digit_endpoint(text)
+                )
+
+    def test_reject_other_numerical_formats(self):
+        for text in (
+            "25%",
+            "1/2",
+            "10:30",
+            "25/12/2026",
+            "2–5",
+            "2 to 5",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    _parse_digit_endpoint(text)
+                )
+
+    def test_require_complete_valid_digits(self):
+        for text in (
+            "1,25",
+            "1.2.3",
+            "--5",
+            "$-2",
+            "2M",
+            "2 5",
+            "25!",
+            "25 people",
+            "about 25",
+            "25 and",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    _parse_digit_endpoint(text)
+                )
