@@ -3,7 +3,9 @@
 import re
 from dataclasses import dataclass, replace
 from decimal import Decimal, localcontext
-from typing import Literal, get_args
+from typing import Literal, Protocol, TypeVar, get_args
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable
 
 from .mixed_numbers import (
     NumberComponent,
@@ -15,6 +17,12 @@ from .mixed_numbers import (
 from .numbers import parse_cardinal_value
 from .passage import SpecialNumberExpression, TextSpan
 from .words import CURRENCY_PREFIX, extract_word_spans
+from .references import find_references
+from .special_numbers import (
+    find_dates,
+    find_fractions_and_ratios,
+    find_times,
+)
 
 
 EndpointForm = Literal["digits", "spelled_out", "mixed"]
@@ -810,8 +818,34 @@ def _blocked_range_edges(
     right = text[b:j].casefold()
 
     # Reject dropped prefixes and chained written ranges.
-    if left in {"between", "from", "to"} or right == "to":
+    if left in {"between", "from"}:
         return True
+
+    # Distinguish ordinary uses of "to" from chained ranges.
+    if left == "to":
+        while i and text[i - 1] in " \t":
+            i -= 1
+
+        a = i
+
+        while i and text[i - 1].isalnum():
+            i -= 1
+
+        left = text[i:a].casefold()
+
+    if right == "to":
+        while j < len(text) and text[j] in " \t":
+            j += 1
+
+        if j < len(text) and text[j] in "+-$£€¥":
+            return True
+
+        b = j
+
+        while j < len(text) and text[j].isalnum():
+            j += 1
+
+        right = text[b:j].casefold()
 
     # Prevent obvious partial matches inside larger numerical groups.
     return any(
@@ -959,3 +993,279 @@ def parse_mixed_range(
         format_type=kind,
         prefix_span=prefix_span,
     )
+
+
+# Maximum number of word spans examined on either side of a connector.
+_MAX_ENDPOINT_WORDS = 64
+
+_RangeHit = MixedNumberRange | SpecialNumberExpression
+
+
+class _HasSpan(Protocol):
+    """An object containing an original character span."""
+
+    @property
+    def span(self) -> TextSpan:
+        ...
+
+
+_T = TypeVar("_T", bound=_HasSpan)
+
+
+def _overlap_check(spans: Iterable[TextSpan]):
+    """Build an efficient lookup for overlapping character spans."""
+    starts: list[int] = []
+    ends: list[int] = []
+
+    for span in sorted(spans, key=lambda s: s.start):
+        starts.append(span.start)
+
+        # Retain the furthest ending position encountered so far.
+        ends.append(
+            max(span.end, ends[-1] if ends else 0)
+        )
+
+    def overlaps(span: TextSpan) -> bool:
+        index = bisect_left(starts, span.end) - 1
+
+        return index >= 0 and ends[index] > span.start
+
+    return overlaps
+
+
+def exclude_mixed_range_overlaps(
+    expressions: Iterable[_T],
+    ranges: Iterable[_RangeHit],
+) -> tuple[_T, ...]:
+    """Remove lower-priority expressions overlapping accepted ranges."""
+    overlaps = _overlap_check(
+        item.span for item in ranges
+    )
+
+    return tuple(
+        item
+        for item in expressions
+        if not overlaps(item.span)
+    )
+
+
+def _candidate_range_spans(
+    text: str,
+    words: tuple[TextSpan, ...],
+) -> Iterable[TextSpan]:
+    """Generate plausible complete ranges around recognised connectors."""
+    starts = [word.start for word in words]
+    ends = [word.end for word in words]
+
+    # Cache numerical vocabulary checks within this passage.
+    numeric: dict[str, bool] = {}
+
+    def edges(pos: int, step: int) -> list[int]:
+        """Walk outwards from a possible range connector."""
+        left = step == -1
+
+        if left:
+            i = bisect_left(starts, pos) - 1
+        else:
+            i = bisect_right(ends, pos)
+
+        edge = pos
+        options: list[int] = []
+        count = 0
+        previous = ""
+
+        while 0 <= i < len(words):
+            a, b = starts[i], ends[i]
+
+            gap = (
+                text[b:edge]
+                if left
+                else text[edge:a]
+            )
+
+            # Compact hyphens may split a decimal or grouped coefficient.
+            if gap.strip(" \t") and not (
+                gap in (".", ",")
+                and text[min(b, edge) - 1].isdecimal()
+                and text[max(edge, a)].isdecimal()
+            ):
+                break
+
+            # A connector may occur inside an extracted word.
+            if left:
+                b = min(pos, b)
+            else:
+                a = max(pos, a)
+
+            # Recover currency symbols separated by word extraction.
+            if (
+                left
+                and a
+                and text[a].isdecimal()
+                and text[a - 1] in "$£€¥"
+            ):
+                a -= (
+                    2
+                    if text[max(0, a - 2):a] == "S$"
+                    else 1
+                )
+
+            if (
+                not left
+                and text[a:b + 1] == "S$"
+                and i + 1 < len(words)
+            ):
+                i += 1
+                b = ends[i]
+
+            word = text[a:b].casefold()
+
+            if not word:
+                break
+
+            # Include an optional matching range prefix.
+            if left and count and word in ("from", "between"):
+                edge = a
+                break
+
+            # "And" may belong to a number or separate two ranges.
+            if word == "and":
+                if not count or previous == "and":
+                    break
+
+                options.append(edge)
+
+            elif word == "a":
+                # Allow constructions such as "a million".
+                if left and scale_multiplier(previous) is None:
+                    break
+
+            else:
+                if word not in numeric:
+                    numeric[word] = (
+                        any(char.isdecimal() for char in word)
+                        or scale_multiplier(word) is not None
+                        or parse_cardinal_value(word) is not None
+                    )
+
+                if not numeric[word]:
+                    break
+
+            count += 1
+
+            # Reject unusually long numerical sequences.
+            if count > _MAX_ENDPOINT_WORDS:
+                return []
+
+            previous = word
+            edge = a if left else b
+            i += step
+
+        if count and previous != "and":
+            options.append(edge)
+
+        # Try the widest candidate boundaries first.
+        return options[::-1]
+
+    # Record possible "between" prefixes once for the passage.
+    between = [
+        i
+        for i, word in enumerate(words)
+        if word.extract(text).casefold() == "between"
+    ]
+
+    for join in _RANGE_JOIN.finditer(text):
+        is_and = join.group().casefold() == "and"
+
+        # Ignore ordinary occurrences of "and" without a nearby prefix.
+        if is_and:
+            i = bisect_left(starts, join.start())
+            k = bisect_left(between, i) - 1
+
+            if (
+                k < 0
+                or i - between[k] > _MAX_ENDPOINT_WORDS + 1
+            ):
+                continue
+
+        left = edges(join.start(), -1)
+
+        if is_and:
+            left = [
+                a
+                for a in left
+                if text[a:a + 7].casefold() == "between"
+            ]
+
+        if not left:
+            continue
+
+        right = edges(join.end(), 1)
+
+        for a in left:
+            for b in right:
+                yield TextSpan(a, b)
+
+
+def find_mixed_ranges(
+    text: str,
+    words: tuple[TextSpan, ...] | None = None,
+    excluded_spans: tuple[TextSpan, ...] = (),
+) -> tuple[_RangeHit, ...]:
+    """Find mixed ranges and ambiguous candidates in passage order."""
+
+    # Every supported mixed range requires a connector and a digit.
+    if not _RANGE_JOIN.search(text) or not re.search(r"\d", text):
+        return ()
+
+    refs = find_references(text)
+
+    if words is None:
+        words = extract_word_spans(text, refs)
+
+    # Protect references and caller-supplied exclusions.
+    protected = list(
+        refs.urls + refs.emails + excluded_spans
+    )
+
+    # Higher-priority numerical expressions must remain independent.
+    for recognise in (
+        find_dates,
+        find_times,
+        find_fractions_and_ratios,
+    ):
+        protected.extend(
+            item.span
+            for item in recognise(text, refs=refs)
+        )
+
+    blocked = _overlap_check(protected)
+
+    # Deduplicate candidate positions, not numerical values.
+    candidates = set(
+        _candidate_range_spans(text, words)
+    )
+
+    results: list[_RangeHit] = []
+    cursor = 0
+
+    # Prefer earlier candidates and longer expressions at the same start.
+    for span in sorted(
+        candidates,
+        key=lambda s: (s.start, -s.end),
+    ):
+        if span.start < cursor:
+            continue
+
+        result = parse_mixed_range(text, span)
+
+        if result is None:
+            continue
+
+        # Avoid falling back to shorter fragments of a complete match.
+        cursor = span.end
+
+        if not blocked(span):
+            results.append(result)
+
+    return tuple(results)
