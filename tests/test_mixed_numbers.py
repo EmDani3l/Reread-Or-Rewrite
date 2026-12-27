@@ -1226,6 +1226,143 @@ class TestDescendingScaleGroups(TestCase):
             parse_scale_group(text, extract_word_spans(text))
         )
 
+    def test_word_first_hundreds(self):
+        for text, expected in (
+            ("two hundred and 50", "250"),
+            ("two hundred 50", "250"),
+            ("one hundred and 1", "101"),
+            ("nine hundred 99", "999"),
+        ):
+            with self.subTest(text=text):
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(number.as_expression().form, "mixed")
+                self.assertEqual(index, len(extract_word_spans(text)))
+
+    def test_word_first_digit_remainders(self):
+        for text, expected in (
+            ("five thousand 300", "5300"),
+            ("three million and 5", "3000005"),
+            ("one billion 999", "1000000999"),
+        ):
+            with self.subTest(text=text):
+                number, _ = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+
+    def test_word_first_digit_scales(self):
+        for text, expected in (
+            ("three million 500 thousand", "3500000"),
+            ("twenty-five million 600 thousand", "25600000"),
+            ("two billion 300 million five thousand", "2300005000"),
+        ):
+            with self.subTest(text=text):
+                number, index = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+                self.assertEqual(number.span.extract(text), text)
+                self.assertEqual(index, len(extract_word_spans(text)))
+
+    def test_hundred_inside_leading_coefficient(self):
+        for text, expected in (
+            ("two hundred thousand 50", "200050"),
+            ("two hundred and fifty thousand 20", "250020"),
+            ("nine hundred and ninety nine million 5", "999000005"),
+        ):
+            with self.subTest(text=text):
+                number, _ = self.read_group(text)
+
+                self.assertEqual(number.value, Decimal(expected))
+
+    def test_digit_after_multiple_word_scales(self):
+        text = "three million five thousand two hundred and 40"
+
+        number, _ = self.read_group(text)
+
+        self.assertEqual(number.value, Decimal("3005240"))
+
+    def test_word_first_original_span(self):
+        text = "About Two hundred\tAND  50 people arrived."
+
+        number, index = self.read_group(text, 1)
+
+        self.assertEqual(number.value, Decimal("250"))
+        self.assertEqual(
+            number.span.extract(text),
+            "Two hundred\tAND  50",
+        )
+        self.assertEqual(
+            extract_word_spans(text)[index].extract(text),
+            "people",
+        )
+
+    def test_word_first_requires_a_digit(self):
+        for text in (
+            "two hundred",
+            "five thousand and ten",
+            "one billion two million",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(text, extract_word_spans(text))
+                )
+
+    def test_word_first_requires_a_scale(self):
+        for text in (
+            "twenty 5",
+            "five and 6",
+            "one 2 thousand",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(text, extract_word_spans(text))
+                )
+
+    def test_word_first_hundred_limits(self):
+        for text in (
+            "zero hundred 5",
+            "twelve hundred 5",
+            "two hundred 100",
+            "two hundred and 0",
+            "two hundred and 5.5",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(text, extract_word_spans(text))
+                )
+
+    def test_word_first_invalid_scales(self):
+        for text in (
+            "three million 5 million",
+            "three million 5 billion",
+            "three million and 5 thousand",
+            "two hundred 50 thousand",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(text, extract_word_spans(text))
+                )
+
+    def test_word_first_boundaries(self):
+        for text in (
+            "two hundred, 50",
+            "five thousand\n300",
+            "two hundred and 10:30",
+            "three million 20–30",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    parse_scale_group(text, extract_word_spans(text))
+                )
+
+    def test_word_first_valid_prefix_survives_invalid_tail(self):
+        self.check_boundary(
+            "three million 500 thousand",
+            "2 million",
+            "4 thousand",
+        )
+
 
 class TestComponentGroupForm(TestCase):
 
