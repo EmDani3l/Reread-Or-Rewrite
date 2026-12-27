@@ -13,10 +13,11 @@ from analysis.mixed_ranges import (
     _parse_digit_endpoint,
     _parse_mixed_endpoint,
     _parse_spelled_endpoint,
+    parse_mixed_range,
     parse_range_endpoint,
     resolve_range_endpoints,
 )
-from analysis.passage import TextSpan
+from analysis.passage import SpecialNumberExpression, TextSpan
 
 
 class TestMixedRangeModels(TestCase):
@@ -1374,3 +1375,324 @@ class TestEndpointResolution(TestCase):
             pair.excluded_spans,
             (first.span, second.span),
         )
+
+
+class TestMixedRangeConnectors(TestCase):
+    def valid(
+        self,
+        text: str,
+        span: TextSpan | None = None,
+    ) -> MixedNumberRange:
+        result = parse_mixed_range(text, span)
+
+        if not isinstance(result, MixedNumberRange):
+            self.fail(f"Expected a range for {text!r}, got {result!r}")
+
+        return result
+
+    def ambiguous(self, text: str) -> SpecialNumberExpression:
+        result = parse_mixed_range(text)
+
+        if not isinstance(result, SpecialNumberExpression):
+            self.fail(f"Expected ambiguity for {text!r}, got {result!r}")
+
+        self.assertEqual(result.kind, "ambiguous")
+
+        return result
+
+    def reject(self, *cases: str):
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertIsNone(parse_mixed_range(text))
+
+    def test_compact_dashes(self):
+        for dash in "-‐‑–—":
+            with self.subTest(dash=dash):
+                text = f"2{dash}5 million"
+                result = self.valid(text)
+
+                self.assertEqual(result.format_type, "dash_range")
+                self.assertEqual(
+                    result.connector_span.extract(text),
+                    dash,
+                )
+                self.assertEqual(
+                    result.first.value,
+                    Decimal(2_000_000),
+                )
+                self.assertTrue(result.first.scale_inherited)
+
+    def test_spaced_long_dashes(self):
+        for dash in ("–", "—"):
+            with self.subTest(dash=dash):
+                self.valid(f"2 \t{dash} 5 million")
+
+    def test_spaced_ascii_hyphen(self):
+        for gap in (" - ", "- ", " -", "\t-\t"):
+            with self.subTest(gap=gap):
+                result = self.ambiguous(f"2{gap}5 million")
+
+                self.assertEqual(
+                    result.format_type,
+                    "range_or_subtraction",
+                )
+
+    def test_mathematical_minus(self):
+        self.reject(
+            "2−5 million",
+            "2 million − 5 million",
+        )
+
+    def test_arithmetic_around_selected_span(self):
+        candidate = "2 million - 5 million"
+
+        for text in (
+            candidate + " = -3 million",
+            candidate + " + 3 million",
+            "10 × " + candidate,
+            "(" + candidate + ") / 3",
+        ):
+            with self.subTest(text=text):
+                start = text.index(candidate)
+                span = TextSpan(start, start + len(candidate))
+
+                self.assertIsNone(parse_mixed_range(text, span))
+
+    def test_signed_long_dashes(self):
+        for text in (
+            "-5–-2 million",
+            "-5 — 2 million",
+            "+2–+5 million",
+        ):
+            with self.subTest(text=text):
+                self.valid(text)
+
+    def test_signed_short_hyphens(self):
+        self.reject(
+            "-5--2 million",
+            "-5-2 million",
+            "2--5 million",
+            "+2‑5 million",
+        )
+
+    def test_written_formats(self):
+        for text, expected in (
+            ("2 to 5 million", "to"),
+            ("from 2 to 5 million", "from_to"),
+            ("between 2 and 5 million", "between_and"),
+        ):
+            with self.subTest(text=text):
+                result = self.valid(text)
+
+                self.assertEqual(result.format_type, expected)
+                self.assertEqual(result.span.extract(text), text)
+
+    def test_case_and_tabs(self):
+        text = "  FrOm\t2  TO\t5 million  "
+        result = self.valid(text)
+
+        self.assertEqual(result.span.extract(text), text.strip())
+        self.assertEqual(result.connector_span.extract(text), "TO")
+        self.assertEqual(result.prefix_span, TextSpan(2, 6))
+
+    def test_signed_written_range(self):
+        result = self.valid("between -5 and -2 million")
+
+        self.assertEqual(result.first.value, Decimal(-5_000_000))
+        self.assertEqual(result.second.value, Decimal(-2_000_000))
+
+    def test_written_direction(self):
+        self.assertEqual(
+            self.valid("from 5 million to 2 million").direction,
+            "descending",
+        )
+        self.assertEqual(
+            self.valid("2 million to two million").direction,
+            "equal",
+        )
+
+    def test_non_ascending_dash(self):
+        self.ambiguous("5 million–2 million")
+        self.ambiguous("5 million–5 million")
+
+    def test_mismatched_prefixes(self):
+        self.reject(
+            "from 2 and 5 million",
+            "between 2 to 5 million",
+            "from 2–5 million",
+            "between 2–5 million",
+        )
+
+    def test_standalone_conjunctions(self):
+        self.reject(
+            "2 million and 5 million",
+            "2 or 5 million",
+            "2 through 5 million",
+        )
+
+    def test_internal_and_on_both_sides(self):
+        text = "between 2 million and fifty and 3 million and twenty"
+
+        result = self.valid(text)
+
+        self.assertEqual(result.first.value, Decimal(2_000_050))
+        self.assertEqual(result.second.value, Decimal(3_000_020))
+
+        self.assertEqual(
+            result.first.span.extract(text),
+            "2 million and fifty",
+        )
+        self.assertEqual(
+            result.second.span.extract(text),
+            "3 million and twenty",
+        )
+
+    def test_internal_and_before_to(self):
+        result = self.valid("2 million and 20 to 3 million and 50")
+
+        self.assertEqual(result.first.value, Decimal(2_000_020))
+        self.assertEqual(result.second.value, Decimal(3_000_050))
+
+    def test_complex_dash(self):
+        result = self.valid(
+            "2 million 500 thousand–3 million 750 thousand"
+        )
+
+        self.assertEqual(result.first.value, Decimal(2_500_000))
+        self.assertEqual(result.second.value, Decimal(3_750_000))
+
+    def test_mixed_coefficient_forms(self):
+        result = self.valid(
+            "two million 500 thousand to 3 million"
+        )
+
+        self.assertEqual(result.first.value, Decimal(2_500_000))
+
+    def test_hyphenated_cardinal(self):
+        for join in (" to ", "–"):
+            with self.subTest(join=join):
+                result = self.valid(
+                    f"twenty-five thousand{join}50 thousand"
+                )
+
+                self.assertEqual(
+                    result.first.value,
+                    Decimal(25_000),
+                )
+
+        self.reject("2 thousand and twenty-five")
+
+    def test_compounds_and_identifiers(self):
+        self.reject(
+            "2-million-dollar",
+            "2-5-million-dollar",
+            "version-2-5-million",
+        )
+
+    def test_malformed_groups(self):
+        self.reject(
+            "2 million million to 5 million",
+            "2 million to",
+            "to 5 million",
+        )
+
+    def test_chained_ranges(self):
+        self.reject(
+            "2-5-10 million",
+            "2 to 5 to 10 million",
+            "2–5–10 million",
+        )
+
+    def test_shorter_selected_matches(self):
+        for text in (
+            "between 2 to 5 million",
+            "1 to 2 to 5 million",
+            "id_2 to 5 million",
+        ):
+            with self.subTest(text=text):
+                span = TextSpan(text.index("2"), len(text))
+
+                self.assertIsNone(
+                    parse_mixed_range(text, span)
+                )
+
+        text = "2 million 500 thousand to 3 million 750 thousand"
+
+        for span in (
+            TextSpan(text.index("500"), len(text)),
+            TextSpan(0, text.index(" 750")),
+        ):
+            with self.subTest(span=span):
+                self.assertIsNone(
+                    parse_mixed_range(text, span)
+                )
+
+    def test_newlines_and_empty_input(self):
+        self.reject(
+            "",
+            " \t",
+            "2\nto 5 million",
+            "from 2 to 5\rmillion",
+        )
+
+    def test_ordinary_ranges(self):
+        self.reject(
+            "2 to 5",
+            "2–5",
+            "two million to five million",
+        )
+
+    def test_currency_sharing(self):
+        result = self.valid("$2–5 million")
+
+        self.assertTrue(result.first.scale_inherited)
+        self.assertTrue(result.second.currency_inherited)
+        self.assertEqual(result.second.currency, "$")
+
+    def test_resolution_ambiguities(self):
+        for text in (
+            "500 to 2 million",
+            "2 million to 5",
+            "2 to 3 million 500 thousand",
+            "$2 million to £5 million",
+        ):
+            with self.subTest(text=text):
+                result = self.ambiguous(text)
+
+                self.assertEqual(result.format_type, "to")
+                self.assertEqual(result.span.extract(text), text)
+
+    def test_preserve_original_exclusions(self):
+        text = "Between $2 million and $5 million"
+
+        expression = self.valid(text).as_expression()
+
+        self.assertEqual(expression.kind, "range")
+
+        self.assertEqual(
+            [
+                span.extract(text)
+                for span in expression.excluded_spans
+            ],
+            ["$2 million", "$5 million"],
+        )
+
+    def test_selected_occurrence_inside_punctuation(self):
+        phrase = "2–5 million"
+        text = f"{phrase} previously, now ({phrase})."
+
+        start = text.rindex(phrase)
+        span = TextSpan(start, start + len(phrase))
+
+        result = self.valid(text, span)
+
+        self.assertEqual(result.span, span)
+        self.assertEqual(result.first.span.start, start)
+        self.assertEqual(result.second.span.end, span.end)
+
+    def test_invalid_span(self):
+        with self.assertRaises(ValueError):
+            parse_mixed_range(
+                "2–5 million",
+                TextSpan(-1, 4),
+            )
