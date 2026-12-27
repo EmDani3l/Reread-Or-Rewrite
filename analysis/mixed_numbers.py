@@ -237,6 +237,37 @@ def parse_digit_scale(
         has_decimal=parsed.has_decimal,
     )
 
+# A possible remainder may be the start of another numerical expression.
+_REMAINDER_SUFFIX = re.compile(
+    r"[ \t]*%"                              # Spaced percentage
+    r"|[ \t]*[ap]\.?m\b"                    # AM, PM, a.m. or p.m.
+    r"|[-‐‑–—][^\W\d_]"                     # Hyphenated compound
+    r"|(?:[ \t]*[-‐‑–—−:/⁄∕+*×÷=^][ \t]*"  # Numeric separator or operator
+    r"|[ \t]+to[ \t]+)"                     # Written range
+    rf"[+-]?{CURRENCY_PREFIX}?\d",
+    re.IGNORECASE,
+)
+
+
+def _scale_follows(
+    text: str,
+    words: tuple[TextSpan, ...],
+    index: int,
+) -> bool:
+    """Check for an adjacent scale word separated only by spaces or tabs."""
+
+    if index + 1 >= len(words):
+        return False
+
+    following = words[index + 1]
+
+    gap = text[words[index].end:following.start]
+
+    return (
+        re.fullmatch(r"[ \t]+", gap) is not None
+        and scale_multiplier(following.extract(text)) is not None
+    )
+
 def _parse_remainder(
     text: str,
     words: tuple[TextSpan, ...],
@@ -267,16 +298,14 @@ def _parse_remainder(
         return None
 
     # Leave a rejected scaled pair intact for the next group.
+    if _scale_follows(text, words, number_index):
+        return None
+
+    # Reject partial fractions, times, ranges and other expressions.
+    if _REMAINDER_SUFFIX.match(text, word.end):
+        return None
+
     next_index = number_index + 1
-
-    if next_index < len(words):
-        following = words[next_index]
-
-        if (
-            re.fullmatch(r"[ \t]+", text[word.end:following.start])
-            and scale_multiplier(following.extract(text)) is not None
-        ):
-            return None
 
     # Validate the unscaled numerical component.
     candidate = parse_digit_component(text, word)
@@ -305,6 +334,18 @@ def parse_scale_group(
     if start < 0 or start >= len(words):
         return None
 
+    # Avoid restarting inside a fraction, ratio or time.
+    if start > 0:
+        previous = words[start - 1]
+
+        gap = text[previous.end:words[start].start]
+
+        if (
+            text[previous.end - 1].isdigit()
+            and re.fullmatch(r"[ \t]*[/:⁄∕][ \t]*", gap)
+        ):
+            return None
+
     group: list[ParsedComponent] = []
     index = start
 
@@ -328,7 +369,10 @@ def parse_scale_group(
         if candidate is None or candidate.is_unscaled:
             break
 
-        # Check descending scales, component limits and formatting.
+        # Defer unsupported consecutive multiplicative scale words.
+        if _scale_follows(text, words, index + 1):
+            break
+
         if group and not can_follow_component(group[-1], candidate):
             break
 
