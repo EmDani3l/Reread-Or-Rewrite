@@ -1,5 +1,11 @@
 # Reread or Rewrite
 
+**Phase 3 complete · Preprocessing 1.0.0**
+
+[Preprocessing reference](docs/preprocessing.md) covers the run API, validation,
+warnings, versioning, consistency checks and benchmarks. Phase 4 adds descriptive
+statistics using these prepared passages. The full scoring pipeline follows in Phase 7.
+
 **Application requirements and development plan · Version 1**
 
 Reread or Rewrite helps users compare the wording and writing style of two or more passages. A user can see how a revision changed sentence length, which phrases carried over, and where particular writing habits appear in the original text.
