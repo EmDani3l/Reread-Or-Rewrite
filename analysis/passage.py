@@ -80,6 +80,21 @@ class LinguisticToken:
 
 
 @dataclass(frozen=True)
+class ListMarker:
+    span: TextSpan
+    kind: Literal["bullet", "numbered"]
+    content_start: int
+
+
+@dataclass(frozen=True)
+class WordAlignment:
+    word_index: int
+    token_indices: tuple[int, ...]
+    sentence_index: int | None
+    paragraph_index: int | None
+
+
+@dataclass(frozen=True)
 class PunctuationMark:
     """The span gives the original symbol. The role describes its use."""
 
@@ -100,6 +115,10 @@ class ProcessedPassage:
     punctuation: tuple[PunctuationMark, ...] = ()
     special_numbers: tuple[SpecialNumberExpression, ...] = ()
     numerical_analysis: "NumericalAnalysis | None" = None
+    list_markers: tuple[ListMarker, ...] = ()
+    alignments: tuple[WordAlignment, ...] = ()
+    spacy_version: str = ""
+    model_version: str = ""
 
     @property
     def numerical_word_spans(self) -> tuple[TextSpan, ...]:
