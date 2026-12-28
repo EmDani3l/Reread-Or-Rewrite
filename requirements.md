@@ -136,6 +136,48 @@ Display each score separately as a percentage. If a passage lacks the words or e
 
 **Worked example.** “Cats chase mice” and “Cats chase birds” share two distinct words out of four, giving **50% vocabulary overlap**. If comparing two-word phrases, they share “cats chase” out of three distinct phrases, giving **33.3% phrase overlap**.
 
+### 3.5 Numerical preprocessing and recognition
+
+The application identifies numerical expressions independently of
+the vocabulary comparison process.
+
+Supported numerical categories include:
+
+- Digit-based integers and decimals.
+- Signed numbers, currencies and percentages.
+- English cardinal numbers.
+- Dates and clock times.
+- Fractions and ratios.
+- Ordinary numerical ranges.
+- Mixed numerical expressions.
+- Mixed numerical ranges.
+- Ambiguous numerical constructions.
+
+Recognised numerical expressions preserve the original text,
+character positions and supported formatting information.
+
+Complete numerical expressions are counted once. Their individual
+components and endpoints remain available for detailed formatting
+measurements.
+
+Numerical content is excluded from both wording and content-word
+similarity calculations while preserving original written word counts.
+
+Numerical exclusions break exact phrase sequences.
+
+External written range connectors remain eligible for linguistic
+analysis.
+
+The application records uncertain numerical interpretations separately
+and avoids applying unsupported numerical assumptions.
+
+Numerical recognition rules, processing priority, exclusions and known
+limitations are documented in
+[docs/number-recognition.md](docs/number-recognition.md).
+
+Numerical formatting measurements are defined in
+[docs/metrics.md](docs/metrics.md).
+
 ## 4. Technical design
 
 Build one Django application with a separate Python analysis package. The package should accept plain text and return structured results so it can be tested from the terminal before the pages or database are ready.
@@ -170,6 +212,15 @@ Build one Django application with a separate Python analysis package. The packag
 | `accounts/` | Registration, login, logout and account preferences. |
 | `comparisons/` | Forms, views, routes, run and passage models, and database migrations. |
 | `analysis/preprocessing.py` | Shared word and sentence rules, normalised text and positions in the original. |
+| `analysis/passage.py` | Shared immutable passage models, written words, numerical summaries and original character positions. |
+| `analysis/words.py` and `normalisation.py` | Written word extraction, comparison forms and spelling normalisation. |
+| `analysis/references.py` and `validation.py` | Reference recognition, input validation and passage warnings. |
+| `analysis/numbers.py` and `special_numbers.py` | Ordinary numerical expressions, dates, times, fractions and ratios. |
+| `analysis/ranges.py` | Ordinary numerical range recognition. |
+| `analysis/mixed_numbers.py` | Mixed numerical components and grouped numerical expressions. |
+| `analysis/mixed_ranges.py` | Mixed numerical ranges, inheritance, ambiguity and passage scanning. |
+| `analysis/numerical_preprocessing.py` | Consolidated numerical preprocessing, recognition priority, overlap resolution and vocabulary exclusions. |
+| `docs/number-recognition.md` | Numerical grammar, supported formats, exclusions, counting conventions and limitations. |
 | `analysis/statistics_metrics.py`, `vocabulary.py`, `punctuation.py` | Passage measurements and frequencies. |
 | `analysis/phrases.py`, `grammar.py`, `similarity.py` | Phrase discovery, grammatical features and pairwise scores. |
 | `analysis/pipeline.py` | Coordinate the analysis and return one structured result. |
@@ -195,26 +246,127 @@ One user can own many runs. Each successful run contains at least two ordered pa
 
 ## 6. Development sequence
 
-Work through the phases in order. Each checkpoint describes a working result that can be demonstrated before moving on. Add tests alongside the functions they cover.
+Development is organised into broad implementation phases.
 
-| Phase | Work | Checkpoint |
-| --- | --- | --- |
-| 1. Set up the environment | Open the existing repository in VS Code. Create a virtual environment, record dependencies, install the English model and configure Git exclusions. | A fresh environment can run Python, load the model and start the test runner using the README. |
-| 2. Create the project | Create the Django project, accounts and comparisons apps, analysis package and test folders. Apply initial migrations. | Django’s system check passes and the local development server starts. |
-| 3. Define text processing | Record the counting rules in `docs/metrics.md`. Implement tokenisation, sentence and paragraph boundaries, word normalisation and match positions. | Example passages containing contractions, punctuation and line breaks produce expected words and sentences. |
-| 4. Calculate basic statistics | Implement length, vocabulary, repetition, punctuation and relative frequency calculations. | The comma example in section 3.2 passes, including conversion between both units. |
-| 5. Analyse language and phrases | Add adjective counts, selected word groups, predefined patterns and repeated word sequences. | Matching positions point to the correct parts of the original text, including repeated matches. |
-| 6. Compare passages | Implement all three similarity metrics, distinct pair generation and unavailable results. | Hand-calculated examples agree with the scores. Three passages produce exactly three unique pairs. |
-| 7. Assemble the pipeline | Combine the analysis functions behind one Python entry point. Define the result format and analysis version. | A terminal call with two or more texts returns a complete result without a browser or database. |
-| 8. Build the screens | Create Home and Results with sample data. Add responsive passage entry, optional metadata, live counts, validation and clear controls. | A user can move from two to four passages without losing input and inspect a sample comparison. |
-| 9. Connect the engine | Submit the form to Django, call the pipeline and render real results. Add rate switching, explanations and match highlighting. | The same inputs produce the same numbers in the browser and terminal. Invalid inputs remain editable. |
-| 10. Save and retrieve runs | Add Run and Passage models, migrations and a history list. Use a local test account as the owner while building the pages. | A completed run survives a server restart. Reopening it leaves the history count unchanged. |
-| 11. Complete account access | Build sign-up, login and logout. Connect each operation to the signed-in account and test with two or three users. | A second account cannot access the first account’s data through the UI or a direct request. |
-| 12. Finish run management | Add search, date sorting, rename, delete, new run, duplicate and the agreed settings. | Editing a duplicate leaves the source intact. A successful comparison adds one new entry. |
-| 13. Verify the local release | Run the acceptance checks below, refine the layout, test keyboard navigation and document setup and usage. | A fresh checkout can reproduce the complete workflow using the README. |
-| 14. Optional deployment | Select a host and persistent database, configure production settings and backups, and migrate any data that should be retained. | A deployed test account can save and reopen a run after a restart. Verify a backup can be restored. |
+Automated tests accompany each implemented feature. Completed
+recognition rules should be revisited when integration tests or
+real-world passages reveal specific issues.
 
-**Milestones.** Phase 7 delivers a standalone analysis engine. Phase 9 delivers a working browser comparison. Phase 13 completes the local application with private saved history. Deployment is a separate decision.
+### Phase 1 — Development environment
+
+- Configure Git and GitHub.
+- Configure VS Code and Python.
+- Create the virtual environment.
+- Install dependencies and the English spaCy model.
+- Configure project exclusions.
+
+### Phase 2 — Project foundation
+
+- Create the Django project.
+- Establish the application structure.
+- Configure the initial database.
+- Establish the independent analysis package.
+- Configure automated testing.
+
+### Phase 3 — Text preprocessing
+
+| Stage | Responsibility |
+| --- | --- |
+| 3.1 | Establish preprocessing and comparison rules. |
+| 3.2 | Implement shared passage models and original character positions. |
+| 3.3 | Establish spaCy loading and linguistic token extraction. |
+| 3.4 | Implement input validation, references and passage warnings. |
+| 3.5 | Implement written word extraction, normalisation and numerical recognition. |
+| 3.5A | Implement individual mixed numerical range endpoints. |
+| 3.5B | Implement scale inheritance, currency compatibility and ambiguity resolution. |
+| 3.5C | Implement range connectors, arithmetic exclusions and complex endpoints. |
+| 3.5D | Implement full passage scanning and numerical overlap filtering. |
+| 3.5E | Consolidate numerical preprocessing, passage integration and documentation. |
+| 3.6 | Complete linguistic preprocessing and spaCy integration. |
+| 3.7 | Assemble the complete preprocessing pipeline and regression tests. |
+
+Phase 3 should produce a consistent ProcessedPassage containing
+original text, written words, numerical information, sentences,
+paragraphs, linguistic tokens, punctuation and eligible vocabulary
+terms.
+
+### Phase 4 — Descriptive statistics and writing-style metrics
+
+- Word, character, sentence and paragraph counts.
+- Average sentence and word length.
+- Vocabulary diversity.
+- Word frequency and repetition.
+- Punctuation preferences.
+- Numerical writing conventions.
+- Contraction and spelling preferences.
+- Grammatical category measurements.
+- Relative frequencies per 10 or 25 words.
+
+### Phase 5 — Vocabulary, phrases and similarity analysis
+
+- Wording overlap.
+- Content-word overlap.
+- Word frequency similarity.
+- Repeated phrases and predefined sentence patterns.
+- Pairwise comparisons between passages.
+- Original matching positions.
+- Unavailable score handling.
+- Consolidated analysis pipeline.
+- Analysis result structure and versioning.
+
+### Phase 6 — Backend integration and persistence
+
+- Connect the analysis engine to Django.
+- Implement run and passage models.
+- Store original text, metadata and analysis results.
+- Implement database migrations.
+- Maintain analysis versions.
+- Establish account ownership and transaction boundaries.
+
+### Phase 7 — Frontend implementation
+
+- Passage input interface.
+- Dynamic passage selection.
+- Optional passage names and categories.
+- Comparison submission.
+- Results tables and visualisations.
+- Highlighting matched text.
+- Relative frequency switching.
+- Responsive layout and accessibility.
+- Integration with the live analysis engine.
+
+### Phase 8 — Authentication and run management
+
+- Account registration and authentication.
+- Login and logout.
+- User-specific comparison history.
+- Viewing and reopening completed runs.
+- Search, sorting, renaming and deletion.
+- Duplicating previous runs.
+- User preferences and settings.
+- Account isolation and access control testing.
+
+### Phase 9 — Application integration and release
+
+- End-to-end application testing.
+- Regression testing.
+- Performance evaluation.
+- Accessibility and usability improvements.
+- Error handling and recovery.
+- Documentation and installation instructions.
+- Final local release acceptance checks.
+- Optional deployment and production configuration.
+
+### Development milestones
+
+| Milestone | Expected outcome |
+| --- | --- |
+| Phase 3 | Complete and reusable text preprocessing system. |
+| Phase 5 | Standalone analysis engine supporting passage comparisons. |
+| Phase 6 | Persistent backend capable of storing analysis results. |
+| Phase 7 | Functional browser-based comparison application. |
+| Phase 8 | Account-based application with private comparison history. |
+| Phase 9 | Tested application ready for local release and optional deployment. |
 
 ## 7. Acceptance checks
 
