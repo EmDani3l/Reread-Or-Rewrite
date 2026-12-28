@@ -5,6 +5,8 @@ from unittest import TestCase
 from analysis.passage import NumberExpression, ProcessedPassage, TextSpan, WrittenWord
 from analysis.references import exclude_references, find_references
 from analysis.validation import ValidationLimits, passage_warnings, validate_passage, validate_run
+from analysis.numerical_preprocessing import preprocess_numbers
+from analysis.words import extract_word_spans
 
 
 class TestRunValidation(TestCase):
@@ -121,3 +123,71 @@ class TestReferences(TestCase):
         passage = ProcessedPassage(text, (WrittenWord(TextSpan(0, 6), text, (text,)),))
         filtered = exclude_references(passage, find_references(text))
         self.assertEqual([w.code for w in passage_warnings(filtered)], ["short", "no_vocabulary"])
+
+
+class TestNumericalWarnings(TestCase):
+    def codes(self, text: str) -> list[str]:
+        words = tuple(
+            WrittenWord(
+                span,
+                span.extract(text).casefold(),
+                (),
+            )
+            for span in extract_word_spans(text)
+        )
+
+        passage = preprocess_numbers(
+            ProcessedPassage(text, words)
+        )
+
+        return [
+            issue.code
+            for issue in passage_warnings(passage)
+        ]
+
+    def test_simple_numbers(self):
+        for text in ("43", "forty-three", "forty three"):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    self.codes(text),
+                    ["short", "numbers_only"],
+                )
+
+    def test_special_numbers(self):
+        for text in (
+            "12/05/2025",
+            "10:30 AM",
+            "1/2",
+            "3:4",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    self.codes(text),
+                    ["short", "numbers_only"],
+                )
+
+    def test_mixed_numbers(self):
+        for text in ("2 million", "$2.50", "2–5 million"):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    self.codes(text),
+                    ["short", "numbers_only"],
+                )
+
+    def test_retained_connector_words(self):
+        self.assertEqual(
+            self.codes("Between 2 million and 5 million"),
+            ["short", "no_content"],
+        )
+
+    def test_reference_only(self):
+        self.assertEqual(
+            self.codes("team43@example.org"),
+            ["short", "no_vocabulary"],
+        )
+
+    def test_reference_and_number(self):
+        self.assertEqual(
+            self.codes("team43@example.org 52"),
+            ["short", "no_vocabulary"],
+        )
