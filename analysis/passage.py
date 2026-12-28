@@ -106,6 +106,37 @@ class PunctuationMark:
 
     span: TextSpan
     role: str
+    category: str = "other"
+    is_prose: bool = False
+    is_sentence_terminal: bool = False
+    spacing: str | None = None
+
+
+@dataclass(frozen=True)
+class PunctuationSequence:
+    """One run of related marks, keeping the complete source span."""
+
+    span: TextSpan
+    kind: str
+    spacing: str | None = None
+
+    @property
+    def length(self) -> int:
+        return self.span.end - self.span.start
+
+
+@dataclass(frozen=True)
+class PunctuationPair:
+    """Missing endpoints indicate unmatched delimiters. Depth starts at one."""
+
+    kind: str
+    opening: TextSpan | None
+    closing: TextSpan | None
+    depth: int
+
+    @property
+    def matched(self) -> bool:
+        return self.opening is not None and self.closing is not None
 
 
 @dataclass(frozen=True)
@@ -127,6 +158,9 @@ class ProcessedPassage:
     model_version: str = ""
     word_kinds: tuple[WordKind, ...] = ()
     linguistic_version: str = ""
+    punctuation_sequences: tuple[PunctuationSequence, ...] = ()
+    punctuation_pairs: tuple[PunctuationPair, ...] = ()
+    punctuation_version: str = ""
 
     @property
     def numerical_word_spans(self) -> tuple[TextSpan, ...]:
