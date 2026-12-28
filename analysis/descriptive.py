@@ -1,4 +1,4 @@
-"""Phase 4 statistics API. No model execution, database access or text parsing."""
+"""Phase 4 statistics API. Reuse preprocessing without running a model or database."""
 
 from dataclasses import dataclass
 
@@ -7,9 +7,14 @@ from .length_statistics import (
     calculate_lengths, calculate_structure,
 )
 from .lexical_diversity import DEFAULT_WINDOW_SIZE
+from .numerical_statistics import NumericalStatistics, calculate_numerical
 from .passage import ProcessedPassage
+from .punctuation_statistics import PunctuationStatistics, calculate_punctuation
 from .run import ProcessedRun
 from .vocabulary import VocabularyViews, calculate_vocabulary
+from .writing_habits import (
+    FormattingStatistics, SpellingStatistics, WritingHabitStatistics, calculate_writing_habits,
+)
 
 
 @dataclass(frozen=True)
@@ -18,6 +23,11 @@ class PassageStatistics:
     sentences: SentenceStatistics
     paragraphs: ParagraphStatistics
     vocabulary: VocabularyViews
+    writing_habits: WritingHabitStatistics
+    formatting: FormattingStatistics
+    numerical: NumericalStatistics
+    spelling: SpellingStatistics
+    punctuation: PunctuationStatistics
 
 
 @dataclass(frozen=True)
@@ -34,11 +44,18 @@ def calculate_passage_statistics(
 ) -> PassageStatistics:
     """Result indices correspond to the original words, sentences and paragraphs."""
     sentences, paragraphs = calculate_structure(passage)
+    lengths = calculate_lengths(passage)
+    habits, formatting, spelling = calculate_writing_habits(passage, lengths.reference_word_indices)
     return PassageStatistics(
-        lengths=calculate_lengths(passage),
+        lengths=lengths,
         sentences=sentences,
         paragraphs=paragraphs,
         vocabulary=calculate_vocabulary(passage, window_size=window_size),
+        writing_habits=habits,
+        formatting=formatting,
+        numerical=calculate_numerical(passage),
+        spelling=spelling,
+        punctuation=calculate_punctuation(passage),
     )
 
 
