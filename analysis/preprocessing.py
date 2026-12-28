@@ -7,14 +7,17 @@ import spacy
 from spacy.language import Language
 from spacy.tokens import Doc
 
+from .comparison_terms import build_comparison_terms
+from .normalisation import normalise_word
 from .numerical_preprocessing import preprocess_numbers
-from .passage import LinguisticToken, ProcessedPassage, TextSpan
+from .passage import LinguisticToken, ProcessedPassage, TextSpan, WrittenWord
 from .structure import (
     align_words,
     extract_paragraphs,
     extract_sentences,
     sentence_rules,
 )
+from .words import extract_word_spans
 
 
 @cache
@@ -83,3 +86,22 @@ def preprocess_structure(passage: ProcessedPassage) -> ProcessedPassage:
         model_version="en_core_web_sm " + str(nlp.meta["version"]),
     )
     return replace(result, alignments=align_words(result))
+
+
+def preprocess_linguistics(passage: ProcessedPassage) -> ProcessedPassage:
+    """Reuse a structured passage or complete the preceding steps once."""
+    structured = bool(passage.alignments) or (
+        not passage.words and (passage.spacy_version or passage.linguistic_version)
+    )
+    if not structured:
+        passage = preprocess_structure(passage)
+    return build_comparison_terms(passage)
+
+
+def prepare_passage(text: str) -> ProcessedPassage:
+    """Prepare one original text. Run validation separately at the run boundary."""
+    words = tuple(
+        WrittenWord(span, normalise_word(span.extract(text)), ())
+        for span in extract_word_spans(text)
+    )
+    return preprocess_linguistics(ProcessedPassage(text, words))
