@@ -18,7 +18,7 @@ Neither score measures meaning directly. Wording overlap also reflects the subje
 - Use lowercase forms for both comparison views. Match straight and curly apostrophes consistently. Preserve the original forms for display and highlighting.
 - Use sentence boundaries from the English spaCy pipeline. Treat one or more blank lines as a paragraph break. Repeated spaces and single line breaks do not add words.
 - Count punctuation in context. For example, the comma in `1,200` is a numeric separator, and the apostrophe in `don’t` is part of a contraction. Record them separately from sentence punctuation and quotation marks.
-- Retain grammatical tags and lemmas for later analysis. Initially compare the word forms defined below without stemming or automatic synonym matching.
+- Use eligible lemmas in the content view and written forms in the wording view. See [Phase 3.6B](linguistic-processing.md) for classification, exclusions and the versioned stop-word policy.
 
 ### 2. How the two views differ
 
@@ -27,7 +27,7 @@ The distinction between the views is agreed. The exact handling of ambiguous for
 | Input | Written statistics and wording overlap | Content-word overlap |
 | --- | --- | --- |
 | `don't` and `do not` | One word versus two. Count one contraction in the first form. | Expand `don't` to `do not` before filtering either form. |
-| `AI-generated` and `AI generated` | One word versus two. Retain the hyphen in the first form. | Both yield `ai` and `generated`. |
+| `AI-generated` and `AI generated` | One word versus two. Retain the hyphen in the first form. | Both yield `ai` and the eligible form of `generated` when tagged consistently. |
 | `well-known` and `well known` | Preserve the different written forms. | Both yield `well` and `known` before stop-word filtering. |
 | `re-sign` and `resign` | Different forms. | Split the hyphen into a word boundary. Never join the letters into `resign`. |
 | `John's book` | Preserve the possessive. | Do not automatically expand possessive `'s` to `is`. |
@@ -209,7 +209,7 @@ For the first version, calculate exact phrase overlap from consecutive written w
 
 **B** — We do not publish AI generated reports.
 
-Assume that the stop-word list removes `we` and `do` and the negation exception keeps `not`.
+Assume that the stop-word list removes `we` and `do` and the negation exception keeps `not`. Assume `generated` is tagged as a verb with lemma `generate` in both passages.
 
 | Measurement | A | B |
 | --- | --- | --- |
@@ -217,7 +217,7 @@ Assume that the stop-word list removes `we` and `do` and the negation exception 
 | Contractions | 1 | 0 |
 | Hyphenated compounds | 1 | 0 |
 | Wording terms | we, don't, publish, ai-generated, reports | we, do, not, publish, ai, generated, reports |
-| Content terms | not, publish, ai, generated, reports | not, publish, ai, generated, reports |
+| Content terms | not, publish, ai, generate, report | not, publish, ai, generate, report |
 
 The wording sets share three of nine distinct terms, giving **33.3%** vocabulary overlap. The content sets share five of five, giving **100%**. The original word counts stay at five and seven.
 
