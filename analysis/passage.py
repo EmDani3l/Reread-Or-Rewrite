@@ -79,6 +79,12 @@ class LinguisticToken:
     tag: str
 
 
+WordKind = Literal[
+    "ordinary", "protected", "compound", "possessive", "contraction",
+    "ambiguous_contraction", "unresolved", "expanded", "excluded",
+]
+
+
 @dataclass(frozen=True)
 class ListMarker:
     span: TextSpan
@@ -119,6 +125,8 @@ class ProcessedPassage:
     alignments: tuple[WordAlignment, ...] = ()
     spacy_version: str = ""
     model_version: str = ""
+    word_kinds: tuple[WordKind, ...] = ()
+    linguistic_version: str = ""
 
     @property
     def numerical_word_spans(self) -> tuple[TextSpan, ...]:
