@@ -1,8 +1,10 @@
 """Data shared by the text analysis functions. No Django or spaCy imports."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
+if TYPE_CHECKING:
+    from .numerical_preprocessing import NumericalAnalysis
 
 @dataclass(frozen=True)
 class TextSpan:
@@ -97,6 +99,26 @@ class ProcessedPassage:
     tokens: tuple[LinguisticToken, ...] = ()
     punctuation: tuple[PunctuationMark, ...] = ()
     special_numbers: tuple[SpecialNumberExpression, ...] = ()
+    numerical_analysis: "NumericalAnalysis | None" = None
+
+    @property
+    def numerical_word_spans(self) -> tuple[TextSpan, ...]:
+        """Return numerical content spans in original passage order.
+
+        Ordinary and mixed numbers exclude their complete spans.
+        Special expressions use their individual exclusion spans.
+        """
+        spans = [
+            number.span
+            for number in self.numbers
+        ]
+
+        for expression in self.special_numbers:
+            spans.extend(expression.excluded_spans)
+
+        return tuple(
+            sorted(spans, key=lambda span: span.start)
+        )
 
     @property
     def word_count(self) -> int:
