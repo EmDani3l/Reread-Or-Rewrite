@@ -1,0 +1,287 @@
+"""Opt-in checks against prepared data. Never include source text in errors."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import fields
+from math import isclose
+from typing import TYPE_CHECKING
+
+from .lexical_diversity import calculate_mattr
+from .measures import distribution, percentage
+from .normalisation import BRITISH_TO_AMERICAN
+from .occurrences import OccurrenceTable
+from .passage import ProcessedPassage, TextSpan
+from .punctuation import punctuation_counts
+from .run import ProcessedRun
+from .statistics_version import STATISTICS_VERSION, StatisticsMetadata
+from .vocabulary import VocabularyStatistics
+
+if TYPE_CHECKING:
+    from .descriptive import PassageStatistics, RunStatistics
+
+
+class StatisticsConsistencyError(ValueError):
+    """An internal result disagrees with its source or another measurement."""
+
+
+def _require(ok: bool, detail: str) -> None:
+    if not ok:
+        raise StatisticsConsistencyError(detail)
+
+
+def _shares(values: tuple[float | None, ...], population: int) -> None:
+    if not population:
+        _require(all(v is None for v in values), "Expected unavailable percentages.")
+        return
+    numbers = [v for v in values if v is not None]
+    _require(len(numbers) == len(values) and all(0 <= v <= 100 for v in numbers)
+             and isclose(sum(numbers), 100.0), "Invalid percentage breakdown.")
+
+
+def _structure(p: ProcessedPassage, s: PassageStatistics) -> None:
+    length, sentences, paragraphs = s.lengths, s.sentences, s.paragraphs
+    text = p.original_text
+    _require(length.character_count == len(text)
+             and length.character_count_without_whitespace == sum(not c.isspace() for c in text),
+             "Character counts disagree.")
+    for spans in (p.sentences, p.paragraphs, tuple(w.span for w in p.words)):
+        _require(all(0 <= a.start < a.end <= len(text) for a in spans), "Invalid source span.")
+    _require(length.word_lengths == distribution(w.span.end - w.span.start for w in p.words),
+             "Word lengths disagree.")
+    _require(len(p.alignments) == p.word_count, "Missing word alignments.")
+    by_sentence = Counter(a.sentence_index for a in p.alignments)
+    by_paragraph = Counter(a.paragraph_index for a in p.alignments)
+    _require(sentences.words_per_sentence == distribution(
+        by_sentence[i] for i in range(len(p.sentences))
+    ) and sentences.unassigned_word_count == by_sentence[None]
+        and sum(sentences.words_per_sentence.values) + by_sentence[None] == p.word_count,
+        "Sentence word counts disagree.")
+    _require(paragraphs.words_per_paragraph == distribution(
+        by_paragraph[i] for i in range(len(p.paragraphs))
+    ) and sum(paragraphs.words_per_paragraph.values) == p.word_count,
+        "Paragraph word counts disagree.")
+    counts = [0] * len(p.paragraphs)
+    i = 0
+    for sentence in p.sentences:
+        while i < len(counts) and p.paragraphs[i].end <= sentence.start:
+            i += 1
+        _require(i < len(counts) and p.paragraphs[i].start <= sentence.start
+                 and sentence.end <= p.paragraphs[i].end, "Invalid sentence location.")
+        counts[i] += 1
+    singles = counts.count(1)
+    _require(paragraphs.sentences_per_paragraph == distribution(counts)
+             and paragraphs.single_sentence_count == singles
+             and paragraphs.single_sentence_percentage == percentage(singles, len(counts)),
+             "Paragraph sentence counts disagree.")
+    for bands, values in ((length.word_length_bands, length.word_lengths),
+                          (sentences.sentence_length_bands, sentences.words_per_sentence)):
+        _require(all(count >= 0 for _, count in bands)
+                 and sum(count for _, count in bands) == values.count, "Invalid length bands.")
+
+
+def _vocabulary(p: ProcessedPassage, view: VocabularyStatistics,
+                window: int, *, content: bool) -> None:
+    terms = p.content_terms if content else p.wording_terms
+    if content:
+        indices = tuple(i for i, w in enumerate(p.words) for _ in w.content_terms)
+    else:
+        indices = tuple(i for i, w in enumerate(p.words) if w.wording is not None)
+    _require(indices == view.occurrence_word_indices and len(terms) == len(indices),
+             "Vocabulary occurrence indices disagree.")
+    positions: dict[str, list[int]] = defaultdict(list)
+    for term, index in zip(terms, indices, strict=True):
+        positions[term].append(index)
+    ranked = sorted(positions, key=lambda t: (-len(positions[t]), t.casefold(), t))
+    _require([e.term for e in view.entries] == ranked, "Vocabulary ranking disagrees.")
+    for rank, entry in enumerate(view.entries, 1):
+        expected = positions[entry.term]
+        _require(entry.rank == rank and entry.word_indices == tuple(expected)
+                 and entry.written_word_count == p.word_count, "Invalid vocabulary evidence.")
+        forms = Counter(p.words[i].span.extract(p.original_text) for i in expected)
+        _require(len(forms) == len(entry.original_forms) and dict(entry.original_forms) == forms,
+                 "Original forms disagree.")
+    frequencies = Counter(len(v) for v in positions.values())
+    _require(view.frequency_distribution == tuple(sorted(frequencies.items()))
+             and sum(e.frequency for e in view.entries) == len(terms)
+             and view.additional_occurrences == len(terms) - len(positions),
+             "Term frequencies disagree.")
+    for freq, names in ((1, view.hapax_terms), (2, view.dis_legomena_terms)):
+        _require(names == tuple(t for t in ranked if len(positions[t]) == freq),
+                 "Rare term classification disagrees.")
+    _shares((view.ttr, view.repetition_rate), len(terms))
+    _require(view.mattr.window_count == max(0, len(terms) - window + 1)
+             and view.mattr == calculate_mattr(terms, window), "Invalid MATTR windows.")
+
+
+def _spans(table: OccurrenceTable) -> Counter[TextSpan]:
+    return Counter(span for _, group in table.rows for span in group)
+
+
+def _tables(p: ProcessedPassage, s: PassageStatistics) -> None:
+    punct = s.punctuation
+    sections = (s.writing_habits, s.formatting, s.numerical, s.spelling, punct,
+                punct.dashes, punct.pairs, punct.sequences)
+    for section in sections:
+        for field in fields(section):
+            table = getattr(section, field.name)
+            if not isinstance(table, OccurrenceTable):
+                continue
+            name = f"{type(section).__name__}.{field.name}"
+            _require(table.word_count == p.word_count
+                     and table.total == sum(len(group) for _, group in table.rows),
+                     f"Invalid denominator or total in {name}.")
+            _require(len(dict(table.rows)) == len(table.rows)
+                     and tuple(sorted(table.counts, key=lambda x: (-x[1], x[0].casefold(), x[0])))
+                     == table.counts, f"Invalid ranking in {name}.")
+            for _, group in table.rows:
+                _require(bool(group), f"Empty evidence in {name}.")
+                previous = -1
+                for span in group:
+                    _require(0 <= span.start < span.end <= len(p.original_text)
+                             and span.start >= previous, f"Invalid evidence in {name}.")
+                    previous = span.start
+
+
+def _habits(p: ProcessedPassage, s: PassageStatistics) -> None:
+    h = s.writing_habits
+    counts = h.counts
+    _require(Counter(counts.spans("contraction")) == _spans(h.contractions)
+             == Counter(counts.spans("confirmed_contraction") + counts.spans("ambiguous_contraction"))
+             == Counter(w.span for w in p.words if w.is_contraction and w.wording is not None),
+             "Contraction totals disagree.")
+    _require(_spans(h.compounds) == Counter(counts.spans("compound")), "Compound totals disagree.")
+    words = {w.span: w.wording for w in p.words}
+    for table in (h.compounds, h.contractions, s.spelling.british, s.spelling.american):
+        _require(all(words.get(span) == label for label, group in table.rows for span in group),
+                 "Wording evidence disagrees.")
+    _require(all(span in words for span in _spans(s.formatting.case)), "Invalid case evidence.")
+    _require(Counter((k, span) for k, group in s.formatting.list_items.rows for span in group)
+             == Counter((m.kind, m.span) for m in p.list_markers), "List markers disagree.")
+    refs = s.lengths.reference_word_indices
+    _require(tuple(sorted(set(refs))) == refs and all(0 <= i < p.word_count for i in refs)
+             and Counter(p.words[i].span for i in refs)
+             == Counter(counts.spans("email") + counts.spans("url")), "Addresses disagree.")
+    remaining = p.word_count - len(refs)
+    chars = sum(s.lengths.word_lengths.values) - sum(s.lengths.word_lengths.values[i] for i in refs)
+    _require(s.lengths.average_word_length_excluding_references
+             == (chars / remaining if remaining else None), "Reference-adjusted mean disagrees.")
+    spelling = s.spelling
+    british = dict(spelling.british.counts)
+    american = dict(spelling.american.counts)
+    _require(set(british) <= BRITISH_TO_AMERICAN.keys()
+             and set(american) <= set(BRITISH_TO_AMERICAN.values())
+             and spelling.mixed_pairs == tuple((uk, us) for uk, us in BRITISH_TO_AMERICAN.items()
+                                                if uk in british and us in american),
+             "Invalid spelling pairs.")
+    _shares((spelling.british_percentage, spelling.american_percentage), spelling.total)
+    _require(spelling.dominant_share == percentage(
+        max(spelling.british.total, spelling.american.total), spelling.total
+    ), "Dominant spelling share disagrees.")
+
+
+def _numbers(p: ProcessedPassage, s: PassageStatistics) -> None:
+    n = s.numerical
+    accepted = Counter(x.span for x in (*p.numbers, *p.special_numbers))
+    _require(_spans(n.categories) == accepted, "Numerical expressions disagree.")
+    if p.numerical_analysis is not None:
+        _require(accepted == Counter(x.span for x in p.numerical_analysis.expressions),
+                 "Accepted numerical spans disagree.")
+    forms = ("digits", "spelled_out", "mixed")
+    _require(_spans(n.representations) == Counter(x.span for x in p.numbers)
+             and all(n.categories.spans(k) == n.representations.spans(k) for k in forms),
+             "Independent numerical expressions disagree.")
+    _shares(tuple(n.representations.share(k) for k in forms), n.representations.total)
+    _require(_spans(n.date_styles) == Counter(n.categories.spans("date"))
+             and _spans(n.clock_styles) == Counter(n.categories.spans("time"))
+             and _spans(n.range_styles) == Counter(n.categories.spans("range")
+                                                   + n.categories.spans("mixed_range")),
+             "Numerical format counts disagree.")
+    _require(all(span in accepted for span in _spans(n.attributes)), "Invalid numerical attribute.")
+    excluded = iter(p.numerical_word_spans)
+    current = next(excluded, None)
+    indices = []
+    for i, word in enumerate(p.words):
+        while current is not None and current.end <= word.span.start:
+            current = next(excluded, None)
+        if current is not None and current.start < word.span.end:
+            indices.append(i)
+    _require(n.numerical_word_indices == tuple(indices), "Numerical word indices disagree.")
+
+
+def _punctuation(p: ProcessedPassage, s: PassageStatistics) -> None:
+    t = s.punctuation
+    _require(dict(t.raw.counts) == punctuation_counts(p, "raw")
+             and dict(t.prose.counts) == punctuation_counts(p)
+             and dict(t.specialised.counts) == punctuation_counts(p, "specialised"),
+             "Punctuation classification disagrees.")
+    _require(_spans(t.raw) == Counter(m.span for m in p.punctuation)
+             and all(a.extract(p.original_text) == key for key, group in t.raw.rows for a in group),
+             "Raw punctuation positions disagree.")
+    grouped = {x.span: ("ellipsis" if "ellipsis" in x.kind else x.kind)
+               for x in p.punctuation_sequences
+               if x.kind in {"ellipsis", "extended_ellipsis", "double_hyphen", "dash_run"}}
+    covered = {i for a in grouped for i in range(a.start, a.end)}
+    prose = {m.span: m.category for m in p.punctuation if m.is_prose and m.span.start not in covered}
+    prose.update(grouped)
+    specialised = {m.span: m.role for m in p.punctuation if not m.is_prose}
+    for table, expected in ((t.prose, prose), (t.specialised, specialised)):
+        _require(len(expected) == table.total
+                 and {a: k for k, group in table.rows for a in group} == expected,
+                 "Punctuation evidence disagrees.")
+    _require(_spans(t.dashes.types) == _spans(t.dashes.spacing), "Dash spacing disagrees.")
+    pairs = t.pairs
+    _require(_spans(pairs.quotes) == _spans(pairs.quote_styles)
+             and pairs.quotes.total + pairs.brackets.total == sum(x.matched for x in p.punctuation_pairs)
+             and pairs.unmatched.total == sum(not x.matched for x in p.punctuation_pairs)
+             and pairs.parenthetical_word_counts.count == pairs.brackets.count("parenthesis"),
+             "Paired punctuation disagrees.")
+    seq = t.sequences
+    _require(seq.lengths == distribution(x.length for x in p.punctuation_sequences)
+             and _spans(seq.exact) == _spans(seq.kinds) == Counter(x.span for x in p.punctuation_sequences)
+             and all(a.extract(p.original_text) == key for key, group in seq.exact.rows for a in group),
+             "Punctuation sequences disagree.")
+    endings = sorted(_spans(t.sentence_endings).elements(), key=lambda a: a.start)
+    _require(len(endings) == len(p.sentences)
+             and all(sentence.start <= a.start < a.end <= sentence.end
+                     for a, sentence in zip(endings, p.sentences)), "Sentence endings disagree.")
+
+
+def check_passage_statistics(p: ProcessedPassage, s: PassageStatistics) -> None:
+    """Validate an existing result without model execution or changing its source."""
+    try:
+        _require(s.metadata == StatisticsMetadata.for_passage(p, s.metadata.window_size),
+                 "Statistics metadata disagrees.")
+        _structure(p, s)
+        _vocabulary(p, s.vocabulary.wording, s.metadata.window_size, content=False)
+        _vocabulary(p, s.vocabulary.content, s.metadata.window_size, content=True)
+        _tables(p, s)
+        _habits(p, s)
+        _numbers(p, s)
+        _punctuation(p, s)
+    except StatisticsConsistencyError:
+        raise
+    except (TypeError, ValueError, AttributeError, IndexError, KeyError) as exc:
+        raise StatisticsConsistencyError("Malformed statistics or source annotations.") from exc
+
+
+def check_run_statistics(run: ProcessedRun, report: RunStatistics) -> None:
+    """Check each shared result once and identify failures by one-based position."""
+    _require(run.is_valid and run.passage_count == report.passage_count, "Invalid run size.")
+    _require(report.metadata.statistics_version == STATISTICS_VERSION
+             and type(report.metadata.window_size) is int and report.metadata.window_size > 0
+             and report.metadata.preprocessing == run.versions,
+             "Run metadata disagrees.")
+    seen: dict[int, PassageStatistics] = {}
+    for i, (p, s) in enumerate(zip(run.passages, report.passages, strict=True), 1):
+        try:
+            _require(s.metadata.window_size == report.metadata.window_size
+                     and (s.metadata.preprocessing is None or s.metadata.preprocessing == run.versions),
+                     "Inconsistent calculation settings.")
+            if id(p) in seen:
+                _require(s is seen[id(p)], "Duplicate passage result was not reused.")
+            else:
+                check_passage_statistics(p, s)
+                seen[id(p)] = s
+        except StatisticsConsistencyError as exc:
+            raise StatisticsConsistencyError(f"Text {i}. {exc}") from exc
