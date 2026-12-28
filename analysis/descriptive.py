@@ -11,6 +11,8 @@ from .numerical_statistics import NumericalStatistics, calculate_numerical
 from .passage import ProcessedPassage
 from .punctuation_statistics import PunctuationStatistics, calculate_punctuation
 from .run import ProcessedRun
+from .statistics_consistency import check_passage_statistics, check_run_statistics
+from .statistics_version import StatisticsMetadata
 from .vocabulary import VocabularyViews, calculate_vocabulary
 from .writing_habits import (
     FormattingStatistics, SpellingStatistics, WritingHabitStatistics, calculate_writing_habits,
@@ -28,25 +30,36 @@ class PassageStatistics:
     numerical: NumericalStatistics
     spelling: SpellingStatistics
     punctuation: PunctuationStatistics
+    metadata: StatisticsMetadata = StatisticsMetadata()
 
 
 @dataclass(frozen=True)
 class RunStatistics:
     passages: tuple[PassageStatistics, ...]
+    metadata: StatisticsMetadata = StatisticsMetadata()
 
     @property
     def passage_count(self) -> int:
         return len(self.passages)
 
 
+class StatisticsError(RuntimeError):
+    """The public message omits the original passage and the underlying exception."""
+
+    def __init__(self, passage_number: int) -> None:
+        self.passage_number = passage_number
+        super().__init__(f"Could not calculate statistics for Text {passage_number}.")
+
+
 def calculate_passage_statistics(
-    passage: ProcessedPassage, *, window_size: int = DEFAULT_WINDOW_SIZE
+    passage: ProcessedPassage, *, window_size: int = DEFAULT_WINDOW_SIZE, check: bool = False
 ) -> PassageStatistics:
     """Result indices correspond to the original words, sentences and paragraphs."""
+    metadata = StatisticsMetadata.for_passage(passage, window_size)
     sentences, paragraphs = calculate_structure(passage)
     lengths = calculate_lengths(passage)
     habits, formatting, spelling = calculate_writing_habits(passage, lengths.reference_word_indices)
-    return PassageStatistics(
+    result = PassageStatistics(
         lengths=lengths,
         sentences=sentences,
         paragraphs=paragraphs,
@@ -56,20 +69,31 @@ def calculate_passage_statistics(
         numerical=calculate_numerical(passage),
         spelling=spelling,
         punctuation=calculate_punctuation(passage),
+        metadata=metadata,
     )
+    if check:
+        check_passage_statistics(passage, result)
+    return result
 
 
 def calculate_run_statistics(
-    run: ProcessedRun, *, window_size: int = DEFAULT_WINDOW_SIZE
+    run: ProcessedRun, *, window_size: int = DEFAULT_WINDOW_SIZE, check: bool = False
 ) -> RunStatistics:
     """Preserve all positions while reusing statistics for shared passage objects."""
     if not run.is_valid:
         raise ValueError("A valid processed run is required for statistics.")
+    metadata = StatisticsMetadata(window_size, run.versions)
     cache: dict[int, PassageStatistics] = {}
     results = []
-    for passage in run.passages:
+    for number, passage in enumerate(run.passages, start=1):
         key = id(passage)
         if key not in cache:
-            cache[key] = calculate_passage_statistics(passage, window_size=window_size)
+            try:
+                cache[key] = calculate_passage_statistics(passage, window_size=window_size)
+            except Exception as exc:
+                raise StatisticsError(number) from exc
         results.append(cache[key])
-    return RunStatistics(tuple(results))
+    report = RunStatistics(tuple(results), metadata)
+    if check:
+        check_run_statistics(run, report)
+    return report
