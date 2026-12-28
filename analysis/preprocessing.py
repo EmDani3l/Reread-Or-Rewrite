@@ -11,6 +11,7 @@ from .comparison_terms import build_comparison_terms
 from .normalisation import normalise_word
 from .numerical_preprocessing import preprocess_numbers
 from .passage import LinguisticToken, ProcessedPassage, TextSpan, WrittenWord
+from .punctuation import classify_punctuation
 from .structure import (
     align_words,
     extract_paragraphs,
@@ -104,4 +105,5 @@ def prepare_passage(text: str) -> ProcessedPassage:
         WrittenWord(span, normalise_word(span.extract(text)), ())
         for span in extract_word_spans(text)
     )
-    return preprocess_linguistics(ProcessedPassage(text, words))
+    passage = preprocess_linguistics(ProcessedPassage(text, words))
+    return classify_punctuation(passage)
