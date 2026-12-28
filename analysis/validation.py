@@ -108,19 +108,26 @@ def validate_run(
 
 
 def _only_numbers(passage: ProcessedPassage) -> bool:
-    """Check coverage by ordered spans. 'Forty three' is two words but one number."""
-    if not passage.words or not passage.numbers:
+    """Check whether every written word overlaps numerical content."""
+    if not passage.words:
         return False
 
-    numbers = iter(passage.numbers)
-    current = next(numbers)
+    spans = iter(passage.numerical_word_spans)
+    current = next(spans, None)
+
     for word in passage.words:
-        while current.span.end <= word.span.start:
-            current = next(numbers, None)
-            if current is None:
-                return False
-        if word.span.start < current.span.start or word.span.end > current.span.end:
+        while (
+            current is not None
+            and current.end <= word.span.start
+        ):
+            current = next(spans, None)
+
+        if (
+            current is None
+            or current.start >= word.span.end
+        ):
             return False
+
     return True
 
 
