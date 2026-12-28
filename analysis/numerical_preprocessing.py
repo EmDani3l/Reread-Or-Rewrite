@@ -19,6 +19,7 @@ from .passage import (
     SpecialNumberExpression,
     TextSpan,
 )
+from .structure import find_list_markers
 from .ranges import find_ranges
 from .references import exclude_references, find_references
 from .special_numbers import (
@@ -92,6 +93,9 @@ def preprocess_numbers(
     """
     text = passage.original_text
     refs = find_references(text)
+    markers = find_list_markers(text)
+    marker_spans = tuple(marker.span for marker in markers)
+    excluded_spans = excluded_spans + marker_spans
 
     words = tuple(
         word.span
@@ -189,11 +193,12 @@ def preprocess_numbers(
         numbers=tuple(numbers),
         special_numbers=tuple(special),
         numerical_analysis=analysis,
+        list_markers=markers,
     )
 
     # Excluded words retain their original positions and phrase boundaries.
     excluded = _overlap_check(
-        result.numerical_word_spans
+        result.numerical_word_spans + marker_spans
     )
 
     return replace(
