@@ -41,7 +41,18 @@ The distinction between the views is agreed. The exact handling of ambiguous for
 
 ### 3. Number formatting
 
-Report how numbers are expressed as a separate writing habit. Recognise the whole expression before splitting hyphenated compounds. For the initial version, focus on unambiguous digit forms and English cardinal numbers. Keep mixed identifiers such as `COVID-19` intact.
+Numerical formatting is measured as a separate writing habit.
+
+Recognised numerical content is excluded from wording and content-word
+similarity calculations. The original written words and character
+positions remain available for counting and highlighting.
+
+The complete preprocessing rules are documented in
+[number-recognition.md](number-recognition.md).
+
+#### 3.1 Numerical expression counts
+
+Each complete recognised numerical expression counts once.
 
 | Original text | Written words | Digit expressions | Spelled-out expressions |
 | --- | ---: | ---: | ---: |
@@ -49,9 +60,135 @@ Report how numbers are expressed as a separate writing habit. Recognise the whol
 | We reviewed forty-three reports. | 4 | 0 | 1 |
 | We reviewed forty three reports. | 5 | 0 | 1 |
 
-Show the counts and the proportion written in digits. Divide the number of digit expressions by all recognised digit and spelled-out expressions. If none occur, display **N/A**. A spelling difference such as `43` versus `forty-three` should not change either vocabulary score.
+Mixed numerical expressions count once regardless of the number of
+internal components.
 
-Because both scores exclude number values, `43 reports` and `50 reports` can also have identical vocabulary scores. Indicate that numbers were excluded and let users inspect the originals. An identical score does not imply factual agreement.
+Numerical ranges count once regardless of the number of endpoints.
+
+The detailed numerical analysis retains endpoint and component
+information for secondary measurements.
+
+#### 3.2 Pure digit preference
+
+This measurement compares numbers expressed entirely using digits
+with numbers expressed entirely using English cardinal words.
+
+Let:
+
+- D represent independent digit expressions.
+- S represent independent spelled-out expressions.
+- M represent independent mixed numerical expressions.
+
+$$
+\text{Digit preference} = \frac{D}{D+S}\times100
+$$
+
+Mixed numbers, special formats, ranges and ambiguous expressions are
+excluded from this calculation.
+
+When the denominator is zero, display **N/A**.
+
+#### 3.3 Overall numerical form distribution
+
+Calculate the proportion of eligible independent numerical expressions
+belonging to each writing form.
+
+$$
+\text{Digit share} = \frac{D}{D+S+M}\times100
+$$
+
+$$
+\text{Spelled-out share} = \frac{S}{D+S+M}\times100
+$$
+
+$$
+\text{Mixed share} = \frac{M}{D+S+M}\times100
+$$
+
+Dates, times, fractions, ratios, ranges and ambiguous expressions are
+excluded from these three proportions.
+
+When the denominator is zero, display **N/A**.
+
+#### 3.4 Worked example
+
+| Expression | Classification |
+| --- | --- |
+| `43` | Digits |
+| `15` | Digits |
+| `twenty` | Spelled-out |
+| `three hundred` | Spelled-out |
+| `2 million` | Mixed |
+| `5 billion` | Mixed |
+| `$3.5 million` | Mixed |
+| `12/05/2025` | Date |
+| `10:30 AM` | Time |
+| `3–5 million` | Mixed range |
+
+| Measurement | Result |
+| --- | ---: |
+| Total numerical expressions | 10 |
+| Digit expressions | 2 |
+| Spelled-out expressions | 2 |
+| Mixed expressions | 3 |
+| Special formats and ranges | 3 |
+| Pure digit preference | 50.00% |
+| Digit share | 28.57% |
+| Spelled-out share | 28.57% |
+| Mixed share | 42.86% |
+
+#### 3.5 Ambiguous expressions
+
+Ambiguous expressions contribute to the total recognised numerical
+expression count and a separate ambiguity count.
+
+Exclude them from measurements that require confident numerical
+interpretation.
+
+Overlapping component expressions must not be counted independently.
+
+#### 3.6 Range and component measurements
+
+Potential secondary formatting measurements include:
+
+- Range connector preferences.
+- Repeated and inherited scales.
+- Repeated and inherited currencies.
+- Digit and spelled-out coefficient usage.
+- Numerical form changes within mixed expressions.
+- Hyphenated numerical word usage.
+- Decimal usage.
+- Percentage usage.
+- Thousands separator usage.
+
+The numerical preprocessing system retains the information required
+for supported measurements. Metric calculations are planned for
+Phase 4.
+
+#### 3.7 Vocabulary and punctuation interactions
+
+A spelling difference such as `43` versus `forty-three` should not
+change either vocabulary score.
+
+Because numerical values are excluded, `43 reports` and `50 reports`
+can also have identical vocabulary scores.
+
+Indicate when numerical content has been excluded and allow users to
+inspect the original passages.
+
+An identical vocabulary score does not imply factual agreement.
+
+Excluded numbers break consecutive phrase sequences.
+
+External range prefixes and connectors remain eligible for wording
+analysis. Internal numerical connectors are excluded with their
+numerical components.
+
+Numerical decimal points, grouping separators and range connectors
+should be distinguished from ordinary grammatical punctuation.
+
+Always use the original written word count for relative frequency
+calculations per 10 or 25 words.
 
 ### 4. Scores and display
 
@@ -95,4 +232,11 @@ The wording sets share three of nine distinct terms, giving **33.3%** vocabulary
 - [ ] A passage containing only numbers has number-format statistics and no eligible vocabulary score.
 - [ ] Every pair uses the same rules, regardless of passage order or user labels.
 
-Before implementation, confirm the first contraction list, number range, treatment of ambiguous uses of `one`, and the stop-word exceptions. Record these decisions with the analysis version.
+Numerical recognition and exclusion conventions are documented in
+[number-recognition.md](number-recognition.md).
+
+Confirm the contraction list, linguistic preprocessing rules and
+stop-word exceptions during the remaining preprocessing phases.
+
+Record changes to recognition rules, metric definitions and linguistic
+models with the analysis version.
