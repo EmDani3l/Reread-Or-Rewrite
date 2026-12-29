@@ -6,7 +6,7 @@ from .lexical_diversity import DEFAULT_WINDOW_SIZE
 from .passage import ProcessedPassage
 from .version import PreprocessingVersions
 
-STATISTICS_VERSION = "1.0.0"
+STATISTICS_VERSION = "1.1.0"
 
 
 @dataclass(frozen=True)
