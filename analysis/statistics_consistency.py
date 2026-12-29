@@ -7,15 +7,17 @@ from dataclasses import fields
 from math import isclose
 from typing import TYPE_CHECKING
 
+from .grammar import ELIGIBLE, FUNCTION, LEXICAL, GrammaticalToken, annotated_tokens, subtype
 from .lexical_diversity import calculate_mattr
 from .measures import distribution, percentage
-from .normalisation import BRITISH_TO_AMERICAN
+from .normalisation import BRITISH_TO_AMERICAN, normalise_word
 from .occurrences import OccurrenceTable
 from .passage import ProcessedPassage, TextSpan
 from .punctuation import punctuation_counts
 from .run import ProcessedRun
 from .statistics_version import STATISTICS_VERSION, StatisticsMetadata
 from .vocabulary import VocabularyStatistics
+from .word_groups import calculate_groups
 
 if TYPE_CHECKING:
     from .descriptive import PassageStatistics, RunStatistics
@@ -121,7 +123,9 @@ def _spans(table: OccurrenceTable) -> Counter[TextSpan]:
 def _tables(p: ProcessedPassage, s: PassageStatistics) -> None:
     punct = s.punctuation
     sections = (s.writing_habits, s.formatting, s.numerical, s.spelling, punct,
-                punct.dashes, punct.pairs, punct.sequences)
+                punct.dashes, punct.pairs, punct.sequences, s.grammar.parts,
+                *s.grammar.parts.categories, s.grammar.groups, s.grammar.composition,
+                s.grammar.sentences)
     for section in sections:
         for field in fields(section):
             table = getattr(section, field.name)
@@ -247,6 +251,75 @@ def _punctuation(p: ProcessedPassage, s: PassageStatistics) -> None:
                      for a, sentence in zip(endings, p.sentences)), "Sentence endings disagree.")
 
 
+def _grammar(p: ProcessedPassage, s: PassageStatistics) -> None:
+    g = s.grammar
+    parts = g.parts
+    tokens = parts.tokens
+    _require(tokens == annotated_tokens(p, s.lengths.reference_word_indices),
+             "Grammatical tokens disagree with preprocessing.")
+    _require(tuple(c.pos for c in parts.categories) == ELIGIBLE
+             and tuple(c.pos for c in g.sentences.categories) == ELIGIBLE,
+             "Missing or duplicated grammatical categories.")
+
+    def evidence(table: OccurrenceTable) -> Counter[tuple[str, TextSpan]]:
+        return Counter((key, span) for key, group in table.rows for span in group)
+
+    _require(evidence(parts.raw_pos) == Counter((t.pos, t.span) for t in tokens)
+             and evidence(parts.excluded) == Counter((t.exclusion, t.span) for t in tokens
+                                                      if t.exclusion is not None)
+             and parts.pos.total + parts.excluded.total == len(p.tokens),
+             "Invalid grammatical exclusion breakdown.")
+    by_pos: dict[str, list[GrammaticalToken]] = defaultdict(list)
+    first: dict[int, GrammaticalToken] = {}
+    for token in tokens:
+        if token.exclusion is None:
+            by_pos[token.pos].append(token)
+        if token.sentence_index is not None and token.exclusion in {None, "numerical"}:
+            first.setdefault(token.sentence_index, token)
+    for cat, summary in zip(parts.categories, g.sentences.categories, strict=True):
+        group = by_pos[cat.pos]
+        _require(parts.pos.spans(cat.pos) == tuple(t.span for t in group)
+                 and evidence(cat.forms) == Counter((t.form, t.span) for t in group)
+                 and evidence(cat.lemmas) == Counter((t.lemma, t.span) for t in group)
+                 and evidence(cat.tags) == Counter((t.tag, t.span) for t in group),
+                 "Part-of-speech evidence disagrees.")
+        _require(evidence(cat.degree) == Counter(
+            (subtype(t.pos, t.tag), t.span) for t in group if t.pos in {"ADJ", "ADV"}
+        ) and evidence(cat.number) == Counter(
+            (subtype(t.pos, t.tag), t.span) for t in group if t.pos in {"NOUN", "PROPN"}
+        ), "Grammatical subtype evidence disagrees.")
+        counts = Counter(t.sentence_index for t in group)
+        _require(summary.counts == distribution(counts[i] for i in range(len(p.sentences)))
+                 and summary.unassigned == counts[None], "Grammatical sentence counts disagree.")
+    _require(evidence(parts.ly_adverbs) == Counter((t.form, t.span) for t in by_pos["ADV"]
+                                                  if t.form.endswith("ly")),
+             "Invalid adverb ending evidence.")
+    _require(g.groups == calculate_groups(p, parts), "Word group evidence disagrees.")
+    c = g.composition
+    _require((c.noun_count, c.verb_count, c.adjective_count, c.adverb_count)
+             == (len(by_pos["NOUN"]) + len(by_pos["PROPN"]), len(by_pos["VERB"]),
+                 len(by_pos["ADJ"]), len(by_pos["ADV"])), "Grammatical ratios disagree.")
+    _require(evidence(c.classes) == Counter(
+        ("lexical" if pos in LEXICAL else "function" if pos in FUNCTION else "other", t.span)
+        for pos, group in by_pos.items() for t in group
+    ), "Grammatical composition disagrees.")
+    _shares((c.lexical_density, c.function_percentage, c.classes.share("other")), parts.pos.total)
+
+    openings = []
+    forms = []
+    for i, sentence in enumerate(p.sentences):
+        if i not in first:
+            openings.append(("none", sentence))
+            continue
+        t = first[i]
+        span = p.words[t.word_indices[0]].span if t.word_indices else t.span
+        openings.append(("NUM" if t.exclusion == "numerical" else t.pos, span))
+        forms.append((normalise_word(span.extract(p.original_text)), span))
+    _require(evidence(g.sentences.opening_pos) == Counter(openings)
+             and evidence(g.sentences.opening_words) == Counter(forms),
+             "Sentence openings disagree.")
+
+
 def check_passage_statistics(p: ProcessedPassage, s: PassageStatistics) -> None:
     """Validate an existing result without model execution or changing its source."""
     try:
@@ -259,6 +332,7 @@ def check_passage_statistics(p: ProcessedPassage, s: PassageStatistics) -> None:
         _habits(p, s)
         _numbers(p, s)
         _punctuation(p, s)
+        _grammar(p, s)
     except StatisticsConsistencyError:
         raise
     except (TypeError, ValueError, AttributeError, IndexError, KeyError) as exc:
