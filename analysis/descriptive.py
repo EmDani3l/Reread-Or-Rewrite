@@ -19,6 +19,7 @@ from .phrase_statistics import ComparisonRow, PhraseStatistics, calculate_phrase
 from .punctuation_statistics import PunctuationStatistics, calculate_punctuation
 from .run import ProcessedRun
 from .statistics_consistency import check_passage_statistics, check_run_statistics
+from .statistics_timing import stage
 from .statistics_version import StatisticsMetadata
 from .vocabulary import VocabularyViews, calculate_vocabulary
 from .writing_habits import (
@@ -72,27 +73,35 @@ def calculate_passage_statistics(
 ) -> PassageStatistics:
     """Result indices correspond to the original words, sentences and paragraphs."""
     metadata = StatisticsMetadata.for_passage(passage, window_size, discovery)
-    sentences, paragraphs = calculate_structure(passage)
-    lengths = calculate_lengths(passage)
-    habits, formatting, spelling = calculate_writing_habits(passage, lengths.reference_word_indices)
-    grammar = calculate_grammar(passage, lengths.reference_word_indices)
-    numerical = calculate_numerical(passage)
-    words = prepare_words(passage, grammar, lengths.reference_word_indices,
-                          numerical.numerical_word_indices)
+    with stage("Basic"):
+        sentences, paragraphs = calculate_structure(passage)
+        lengths = calculate_lengths(passage)
+        references = lengths.reference_word_indices
+        habits, formatting, spelling = calculate_writing_habits(passage, references)
+        numerical = calculate_numerical(passage)
+        vocabulary = calculate_vocabulary(passage, window_size=window_size)
+        punctuation = calculate_punctuation(passage)
+    with stage("Grammar"):
+        grammar = calculate_grammar(passage, references)
+    with stage("Predefined"):
+        numbers = numerical.numerical_word_indices
+        words = prepare_words(passage, grammar, references, numbers)
+        phrases = calculate_phrases(passage, grammar, references, numbers, words=words)
+    with stage("Discovery"):
+        indexes = discover_passage(passage, words, discovery)
     result = PassageStatistics(
         lengths=lengths,
         sentences=sentences,
         paragraphs=paragraphs,
-        vocabulary=calculate_vocabulary(passage, window_size=window_size),
+        vocabulary=vocabulary,
         writing_habits=habits,
         formatting=formatting,
         numerical=numerical,
         spelling=spelling,
-        punctuation=calculate_punctuation(passage),
+        punctuation=punctuation,
         grammar=grammar,
-        phrases=calculate_phrases(passage, grammar, lengths.reference_word_indices,
-                                  numerical.numerical_word_indices, words=words),
-        discovery=discover_passage(passage, words, discovery),
+        phrases=phrases,
+        discovery=indexes,
         metadata=metadata,
     )
     if check:
@@ -119,7 +128,8 @@ def calculate_run_statistics(
             except Exception as exc:
                 raise StatisticsError(number) from exc
         results.append(cache[key])
-    comparison = compare_discoveries(tuple(s.discovery for s in results))
+    with stage("Comparison"):
+        comparison = compare_discoveries(tuple(s.discovery for s in results))
     report = RunStatistics(tuple(results), comparison, metadata)
     if check:
         check_run_statistics(run, report)
