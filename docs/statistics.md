@@ -1,8 +1,12 @@
 # Descriptive statistics
 
-Phase 4 consumes [processed passages](preprocessing.md). It reports measurements
+Phases 4 and 5 consume [processed passages](preprocessing.md). They report measurements
 for each input in order. A user's optional category has no effect on the numbers.
 A high frequency describes this sample and carries no authorship judgement.
+
+For grammar, phrases, highlights and the inputs for pairwise comparison, see
+[linguistic statistics](linguistic-statistics.md). See also
+[consistency checks](statistics-consistency.md) and [benchmarks](statistics-benchmarks.md).
 
 ## Public interface
 
@@ -21,14 +25,17 @@ if run.is_valid:
         print([span.extract(p.original_text) for span in commas.spans("comma")])
 ```
 
-- `calculate_passage_statistics(passage, *, window_size=25, check=False)` returns
+- `calculate_passage_statistics(passage, *, window_size=25, discovery=DiscoveryConfig(), check=False)` returns
   a frozen `PassageStatistics` for one prepared passage.
-- `calculate_run_statistics(run, *, window_size=25, check=False)` returns a frozen
-  `RunStatistics` with `passages`, `passage_count` and `metadata`. Reject invalid
+- `calculate_run_statistics(run, *, window_size=25, discovery=DiscoveryConfig(), check=False)` returns a frozen
+  `RunStatistics` with `passages`, `passage_count`, `discovery` and `metadata`. Reject invalid
   submissions before calculating statistics. Keep the source run for warnings
   and original text. Shared passage objects reuse one result within the call.
 - The window size is a positive integer in eligible terms. Both vocabulary
   views use that size. The frequency display unit is independent of this setting.
+- Import `DiscoveryConfig` from `analysis.ngrams` to override the inclusive
+  range of automatic phrase lengths. Use the same settings for every passage
+  in a run. The default is 2–5 words. The supported range is 2–10 words.
 
 Processing counts original characters and aligned words, sentences and paragraphs.
 The two vocabulary summaries use existing term streams. Writing habits, spelling,
@@ -36,6 +43,10 @@ numerical summaries and punctuation use the original spans and classifications.
 No stage here loads a model, runs the recognisers again or accesses a database.
 
 ## Result reference
+
+For Phase 5, use `s.grammar`, `s.phrases` and `s.discovery` for one passage.
+Use `report.phrase_rows()`, `report.phrase_rows("patterns")` and
+`report.discovery` for aligned columns across a run.
 
 Each row starts at a single result `s`. Use the linked references for complete
 field definitions and examples.
@@ -105,7 +116,12 @@ is a time. A sequence like `?!` can contribute two raw marks and one ending.
 
 ## Versioning and diagnostics
 
-`metadata.statistics_version` starts at `1.0.0`, independently of preprocessing.
+Statistics version `1.4.0` adds `phrase_version`, `pattern_version`, `min_extended`
+and `max_extended` to `metadata`. The two extended bounds describe the fixed
+search policy. The configurable N-gram bounds are in `metadata.discovery`.
+Use `dataclasses.asdict(report.metadata)` to obtain a snapshot of the calculation
+settings. The full report contains read-only indexes and references to the source.
+Keep that report in memory and export only the fields a client needs.
 Record `metadata.window_size` and `metadata.preprocessing` alongside it. The
 latter carries preprocessing, model, spaCy, linguistic and punctuation versions.
 Hand-labelled fixtures may omit pipeline versions. Bump the statistics version
@@ -115,7 +131,8 @@ Changing a display unit leaves this metadata unchanged.
 `prepare_run(check=True)` checks preprocessing. The separate statistics
 `check=True` validates source alignment, counts, occurrence positions,
 denominators, MATTR, grouped punctuation, numerical exclusions, versions and
-duplicate reuse. Checks entail extra work and are off by default. For an
+duplicate reuse. Independent checks also cover grammar populations, phrase windows,
+intersections and extended matching evidence. Checks entail extra work and are off by default. For an
 existing report, call `check_passage_statistics(p, s)` or
 `check_run_statistics(run, report)` from `analysis.statistics_consistency`.
 
