@@ -1,5 +1,25 @@
 # Reread or Rewrite
 
+## Phase 5D · Measurement reference
+
+Start with the [statistics interface](statistics.md). The original preprocessing
+rules below describe the two vocabulary views. Phrase normalisation preserves
+one position per eligible written word and keeps stop words.
+
+| Measurement | Population or unit | Reference |
+| --- | --- | --- |
+| Part-of-speech share | Eligible linguistic tokens | [Grammar](grammatical-statistics.md) |
+| Counts per 10 or 25 | All written words, including excluded words | [Statistics](statistics.md) |
+| Fixed phrase or pattern | Accepted matches of a catalogue family | [Phrases](predefined-phrases.md) and [patterns](sentence-patterns.md) |
+| Phrase diversity | Distinct keys divided by eligible windows of the same length, in percent | [Discovery](automatic-phrase-discovery.md) |
+| Repetition rate | Additional occurrences divided by eligible windows, in percent | [Discovery](automatic-phrase-discovery.md) |
+| Passage coverage | Positions containing the key divided by submitted positions, in percent | [Linguistic statistics](linguistic-statistics.md) |
+| Sentence coverage | Distinct matched sentences divided by recognised sentences, in percent | [Linguistic statistics](linguistic-statistics.md) |
+
+An empty denominator gives an unavailable rate. A valid population with zero
+matches gives zero. Report independent phrase lengths and views separately.
+See [diagnostics](statistics-consistency.md) and [benchmarking](statistics-benchmarks.md).
+
 ## Phase 3.1 · Text preprocessing and comparison rules
 
 Keep the original passage intact. Derive two views of its words so users can ask different questions about the same pair of passages.
