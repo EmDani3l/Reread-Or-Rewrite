@@ -2,12 +2,15 @@
 
 from dataclasses import dataclass
 
+from .extended_phrases import MAX_EXTENDED, MIN_EXTENDED
 from .lexical_diversity import DEFAULT_WINDOW_SIZE
 from .ngrams import DiscoveryConfig
 from .passage import ProcessedPassage
+from .pattern_definitions import PATTERN_VERSION
+from .phrase_definitions import PHRASE_VERSION
 from .version import PreprocessingVersions
 
-STATISTICS_VERSION = "1.3.0"
+STATISTICS_VERSION = "1.4.0"
 
 
 @dataclass(frozen=True)
@@ -16,6 +19,10 @@ class StatisticsMetadata:
     preprocessing: PreprocessingVersions | None = None
     statistics_version: str = STATISTICS_VERSION
     discovery: DiscoveryConfig = DiscoveryConfig()
+    phrase_version: str = PHRASE_VERSION
+    pattern_version: str = PATTERN_VERSION
+    min_extended: int = MIN_EXTENDED
+    max_extended: int = MAX_EXTENDED
 
     def __post_init__(self) -> None:
         if not isinstance(self.discovery, DiscoveryConfig):
