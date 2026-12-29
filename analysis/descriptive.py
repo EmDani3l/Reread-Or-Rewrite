@@ -1,4 +1,4 @@
-"""Phase 4 statistics API. Reuse preprocessing without running a model or database."""
+"""Passage and run statistics API. Reuse preprocessing without running a model or database."""
 
 from dataclasses import dataclass
 
@@ -7,6 +7,7 @@ from .length_statistics import (
     calculate_lengths, calculate_structure,
 )
 from .lexical_diversity import DEFAULT_WINDOW_SIZE
+from .linguistic_statistics import GrammarStatistics, calculate_grammar
 from .numerical_statistics import NumericalStatistics, calculate_numerical
 from .passage import ProcessedPassage
 from .punctuation_statistics import PunctuationStatistics, calculate_punctuation
@@ -30,6 +31,7 @@ class PassageStatistics:
     numerical: NumericalStatistics
     spelling: SpellingStatistics
     punctuation: PunctuationStatistics
+    grammar: GrammarStatistics
     metadata: StatisticsMetadata = StatisticsMetadata()
 
 
@@ -69,6 +71,7 @@ def calculate_passage_statistics(
         numerical=calculate_numerical(passage),
         spelling=spelling,
         punctuation=calculate_punctuation(passage),
+        grammar=calculate_grammar(passage, lengths.reference_word_indices),
         metadata=metadata,
     )
     if check:
