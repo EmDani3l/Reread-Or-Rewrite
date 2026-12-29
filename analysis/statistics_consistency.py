@@ -10,34 +10,27 @@ from typing import TYPE_CHECKING
 from .grammar import ELIGIBLE, FUNCTION, LEXICAL, GrammaticalToken, annotated_tokens, subtype
 from .lexical_diversity import calculate_mattr
 from .measures import distribution, percentage
-from .ngram_statistics import discover_passage
 from .normalisation import BRITISH_TO_AMERICAN, normalise_word
 from .occurrences import OccurrenceTable
 from .passage import ProcessedPassage, TextSpan
 from .pattern_definitions import PATTERNS, PATTERN_VERSION
 from .phrase_definitions import PHRASES, PHRASE_VERSION
-from .phrase_discovery import compare_discoveries
 from .phrase_matching import prepare_words
 from .phrase_statistics import summarise
 from .phrases import match_phrases
 from .punctuation import punctuation_counts
 from .sentence_patterns import match_patterns
 from .run import ProcessedRun
-from .statistics_version import STATISTICS_VERSION, StatisticsMetadata
+from .statistics_checks import (
+    StatisticsConsistencyError as StatisticsConsistencyError,
+    check_comparison, check_indexes, require as _require,
+)
+from .statistics_version import StatisticsMetadata
 from .vocabulary import VocabularyStatistics
 from .word_groups import calculate_groups
 
 if TYPE_CHECKING:
     from .descriptive import PassageStatistics, RunStatistics
-
-
-class StatisticsConsistencyError(ValueError):
-    """An internal result disagrees with its source or another measurement."""
-
-
-def _require(ok: bool, detail: str) -> None:
-    if not ok:
-        raise StatisticsConsistencyError(detail)
 
 
 def _shares(values: tuple[float | None, ...], population: int) -> None:
@@ -277,9 +270,16 @@ def _grammar(p: ProcessedPassage, s: PassageStatistics) -> None:
                                                       if t.exclusion is not None)
              and parts.pos.total + parts.excluded.total == len(p.tokens),
              "Invalid grammatical exclusion breakdown.")
+    _require(sum(cat.total for cat in parts.categories) == parts.pos.total
+             and parts.raw_pos.total == len(tokens), "Grammatical populations disagree.")
+    _shares(tuple(parts.pos.share(pos) for pos in ELIGIBLE), parts.pos.total)
     by_pos: dict[str, list[GrammaticalToken]] = defaultdict(list)
     first: dict[int, GrammaticalToken] = {}
-    for token in tokens:
+    for i, token in enumerate(tokens):
+        _require(token.token_index == i and token.span == p.tokens[i].span
+                 and all(0 <= j < len(p.words) and p.words[j].span.start < token.span.end
+                         and p.words[j].span.end > token.span.start for j in token.word_indices),
+                 "Grammatical highlighting disagrees with source.")
         if token.exclusion is None:
             by_pos[token.pos].append(token)
         if token.sentence_index is not None and token.exclusion in {None, "numerical"}:
@@ -357,8 +357,7 @@ def _phrases(p: ProcessedPassage, s: PassageStatistics) -> None:
                           s.numerical.numerical_word_indices)
     _require(result.fixed.matches == match_phrases(words)
              and result.patterns.matches == match_patterns(words), "Phrase matches disagree with source.")
-    _require(s.discovery == discover_passage(p, words, s.metadata.discovery),
-             "Automatic phrase positions or comparison keys disagree.")
+    check_indexes(p, words, s.discovery, s.metadata.discovery)
 
 
 def check_passage_statistics(p: ProcessedPassage, s: PassageStatistics) -> None:
@@ -381,13 +380,12 @@ def check_passage_statistics(p: ProcessedPassage, s: PassageStatistics) -> None:
         raise StatisticsConsistencyError("Malformed statistics or source annotations.") from exc
 
 
-def check_run_statistics(run: ProcessedRun, report: RunStatistics) -> None:
+def _run(run: ProcessedRun, report: RunStatistics) -> None:
     """Check each shared result once and identify failures by one-based position."""
     _require(run.is_valid and run.passage_count == report.passage_count, "Invalid run size.")
-    _require(report.metadata.statistics_version == STATISTICS_VERSION
-             and type(report.metadata.window_size) is int and report.metadata.window_size > 0
-             and report.metadata.preprocessing == run.versions,
-             "Run metadata disagrees.")
+    expected = StatisticsMetadata(report.metadata.window_size, run.versions,
+                                  discovery=report.metadata.discovery)
+    _require(report.metadata == expected, "Run metadata disagrees.")
     seen: dict[int, PassageStatistics] = {}
     for i, (p, s) in enumerate(zip(run.passages, report.passages, strict=True), 1):
         try:
@@ -403,5 +401,14 @@ def check_run_statistics(run: ProcessedRun, report: RunStatistics) -> None:
         except StatisticsConsistencyError as exc:
             raise StatisticsConsistencyError(f"Text {i}. {exc}") from exc
     discoveries = tuple(s.discovery for s in report.passages)
-    _require(report.discovery == compare_discoveries(discoveries),
-             "Shared phrase counts or extended matches disagree.")
+    check_comparison(report.discovery, discoveries)
+
+
+def check_run_statistics(run: ProcessedRun, report: RunStatistics) -> None:
+    """Convert malformed run structures to safe, consistent diagnostic errors."""
+    try:
+        _run(run, report)
+    except StatisticsConsistencyError:
+        raise
+    except (TypeError, ValueError, AttributeError, IndexError, KeyError) as exc:
+        raise StatisticsConsistencyError("Malformed run statistics or source annotations.") from exc
