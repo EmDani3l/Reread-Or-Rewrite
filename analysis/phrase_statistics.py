@@ -11,7 +11,7 @@ from .occurrences import OccurrenceTable, occurrence_table
 from .passage import ProcessedPassage
 from .pattern_definitions import PATTERNS, PATTERN_VERSION, PatternRule
 from .phrase_definitions import PHRASES, PHRASE_VERSION, PhraseRule
-from .phrase_matching import Match, prepare_words
+from .phrase_matching import Match, Word, prepare_words
 from .phrases import match_phrases
 from .sentence_patterns import match_patterns
 
@@ -147,8 +147,10 @@ def summarise(p: ProcessedPassage, hits: tuple[Match, ...],
 
 
 def calculate_phrases(p: ProcessedPassage, grammar: GrammarStatistics,
-                      references: tuple[int, ...], numerical: tuple[int, ...]) -> PhraseStatistics:
-    words = prepare_words(p, grammar, references, numerical)
+                      references: tuple[int, ...], numerical: tuple[int, ...],
+                      *, words: tuple[Word, ...] | None = None) -> PhraseStatistics:
+    if words is None:
+        words = prepare_words(p, grammar, references, numerical)
     return PhraseStatistics(
         summarise(p, match_phrases(words), PHRASES),
         summarise(p, match_patterns(words), PATTERNS),
