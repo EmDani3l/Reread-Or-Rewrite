@@ -10,11 +10,13 @@ from typing import TYPE_CHECKING
 from .grammar import ELIGIBLE, FUNCTION, LEXICAL, GrammaticalToken, annotated_tokens, subtype
 from .lexical_diversity import calculate_mattr
 from .measures import distribution, percentage
+from .ngram_statistics import discover_passage
 from .normalisation import BRITISH_TO_AMERICAN, normalise_word
 from .occurrences import OccurrenceTable
 from .passage import ProcessedPassage, TextSpan
 from .pattern_definitions import PATTERNS, PATTERN_VERSION
 from .phrase_definitions import PHRASES, PHRASE_VERSION
+from .phrase_discovery import compare_discoveries
 from .phrase_matching import prepare_words
 from .phrase_statistics import summarise
 from .phrases import match_phrases
@@ -355,13 +357,15 @@ def _phrases(p: ProcessedPassage, s: PassageStatistics) -> None:
                           s.numerical.numerical_word_indices)
     _require(result.fixed.matches == match_phrases(words)
              and result.patterns.matches == match_patterns(words), "Phrase matches disagree with source.")
+    _require(s.discovery == discover_passage(p, words, s.metadata.discovery),
+             "Automatic phrase positions or comparison keys disagree.")
 
 
 def check_passage_statistics(p: ProcessedPassage, s: PassageStatistics) -> None:
     """Validate an existing result without model execution or changing its source."""
     try:
-        _require(s.metadata == StatisticsMetadata.for_passage(p, s.metadata.window_size),
-                 "Statistics metadata disagrees.")
+        expected = StatisticsMetadata.for_passage(p, s.metadata.window_size, s.metadata.discovery)
+        _require(s.metadata == expected, "Statistics metadata disagrees.")
         _structure(p, s)
         _vocabulary(p, s.vocabulary.wording, s.metadata.window_size, content=False)
         _vocabulary(p, s.vocabulary.content, s.metadata.window_size, content=True)
@@ -388,6 +392,7 @@ def check_run_statistics(run: ProcessedRun, report: RunStatistics) -> None:
     for i, (p, s) in enumerate(zip(run.passages, report.passages, strict=True), 1):
         try:
             _require(s.metadata.window_size == report.metadata.window_size
+                     and s.metadata.discovery == report.metadata.discovery
                      and (s.metadata.preprocessing is None or s.metadata.preprocessing == run.versions),
                      "Inconsistent calculation settings.")
             if id(p) in seen:
@@ -397,3 +402,6 @@ def check_run_statistics(run: ProcessedRun, report: RunStatistics) -> None:
                 seen[id(p)] = s
         except StatisticsConsistencyError as exc:
             raise StatisticsConsistencyError(f"Text {i}. {exc}") from exc
+    discoveries = tuple(s.discovery for s in report.passages)
+    _require(report.discovery == compare_discoveries(discoveries),
+             "Shared phrase counts or extended matches disagree.")
