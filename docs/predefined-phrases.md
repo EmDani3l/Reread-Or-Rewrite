@@ -2,8 +2,8 @@
 
 Phase 5B adds `phrases` to every [passage result](statistics.md). Each passage
 has independent `fixed` and `patterns` summaries. User labels have no effect.
-An occurrence describes wording, regardless of authorship. Automatic discovery
-of unregistered word sequences belongs to Phase 5C.
+An occurrence describes wording, regardless of authorship. Phase 5C also
+[discovers repeated and shared sequences](automatic-phrase-discovery.md).
 
 ## Comparing passages
 
