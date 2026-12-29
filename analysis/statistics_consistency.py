@@ -13,7 +13,13 @@ from .measures import distribution, percentage
 from .normalisation import BRITISH_TO_AMERICAN, normalise_word
 from .occurrences import OccurrenceTable
 from .passage import ProcessedPassage, TextSpan
+from .pattern_definitions import PATTERNS, PATTERN_VERSION
+from .phrase_definitions import PHRASES, PHRASE_VERSION
+from .phrase_matching import prepare_words
+from .phrase_statistics import summarise
+from .phrases import match_phrases
 from .punctuation import punctuation_counts
+from .sentence_patterns import match_patterns
 from .run import ProcessedRun
 from .statistics_version import STATISTICS_VERSION, StatisticsMetadata
 from .vocabulary import VocabularyStatistics
@@ -320,6 +326,37 @@ def _grammar(p: ProcessedPassage, s: PassageStatistics) -> None:
              "Sentence openings disagree.")
 
 
+def _phrases(p: ProcessedPassage, s: PassageStatistics) -> None:
+    result = s.phrases
+    _require(result.phrase_version == PHRASE_VERSION and result.pattern_version == PATTERN_VERSION,
+             "Incompatible phrase definitions.")
+    for summary, catalogue in ((result.fixed, PHRASES), (result.patterns, PATTERNS)):
+        last = 0
+        for m in summary.matches:
+            indices = m.word_indices
+            _require(bool(indices) and 0 <= indices[0] <= indices[-1] < p.word_count
+                     and indices == tuple(range(indices[0], indices[-1]+1)),
+                     "Invalid phrase word indices.")
+            _require(m.span == TextSpan(p.words[indices[0]].span.start, p.words[indices[-1]].span.end)
+                     and m.span.start >= last, "Invalid phrase extent or order.")
+            last = m.span.end if summary is result.fixed else m.span.start
+            sentences = tuple(dict.fromkeys(p.alignments[i].sentence_index for i in indices))
+            _require(m.sentence_indices == sentences and 1 <= len(sentences) <= 2
+                     and all(p.alignments[i].paragraph_index == m.paragraph_index for i in indices),
+                     "Invalid phrase boundaries.")
+            pieces = sorted((*m.anchors, *m.sections), key=lambda a: a.start)
+            _require(bool(m.anchors) and pieces[0].start == m.span.start and pieces[-1].end == m.span.end
+                     and all(a.start < a.end for a in pieces)
+                     and all(a.end <= b.start for a, b in zip(pieces, pieces[1:])),
+                     "Invalid phrase evidence.")
+        _require(summary == summarise(p, summary.matches, catalogue),
+                 "Phrase counts, variants or coverage disagree.")
+    words = prepare_words(p, s.grammar, s.lengths.reference_word_indices,
+                          s.numerical.numerical_word_indices)
+    _require(result.fixed.matches == match_phrases(words)
+             and result.patterns.matches == match_patterns(words), "Phrase matches disagree with source.")
+
+
 def check_passage_statistics(p: ProcessedPassage, s: PassageStatistics) -> None:
     """Validate an existing result without model execution or changing its source."""
     try:
@@ -333,6 +370,7 @@ def check_passage_statistics(p: ProcessedPassage, s: PassageStatistics) -> None:
         _numbers(p, s)
         _punctuation(p, s)
         _grammar(p, s)
+        _phrases(p, s)
     except StatisticsConsistencyError:
         raise
     except (TypeError, ValueError, AttributeError, IndexError, KeyError) as exc:
