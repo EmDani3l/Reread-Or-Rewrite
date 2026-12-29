@@ -23,7 +23,7 @@ def sample_run() -> ProcessedRun:
 class TestStatisticsBenchmarks(TestCase):
     def test_all_cases_are_valid(self):
         cases = bench.scenarios()
-        self.assertEqual(len(cases), 10)
+        self.assertEqual(len(cases), 20)
         for key, texts in cases.items():
             with self.subTest(case=key):
                 self.assertTrue(validate_run(texts).is_valid)
