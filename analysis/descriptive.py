@@ -9,8 +9,12 @@ from .length_statistics import (
 )
 from .lexical_diversity import DEFAULT_WINDOW_SIZE
 from .linguistic_statistics import GrammarStatistics, calculate_grammar
+from .ngram_statistics import PassageDiscovery, discover_passage
+from .ngrams import DiscoveryConfig
 from .numerical_statistics import NumericalStatistics, calculate_numerical
 from .passage import ProcessedPassage
+from .phrase_discovery import RunDiscovery, compare_discoveries
+from .phrase_matching import prepare_words
 from .phrase_statistics import ComparisonRow, PhraseStatistics, calculate_phrases, comparison_rows
 from .punctuation_statistics import PunctuationStatistics, calculate_punctuation
 from .run import ProcessedRun
@@ -35,12 +39,14 @@ class PassageStatistics:
     punctuation: PunctuationStatistics
     grammar: GrammarStatistics
     phrases: PhraseStatistics
+    discovery: PassageDiscovery
     metadata: StatisticsMetadata = StatisticsMetadata()
 
 
 @dataclass(frozen=True)
 class RunStatistics:
     passages: tuple[PassageStatistics, ...]
+    discovery: RunDiscovery
     metadata: StatisticsMetadata = StatisticsMetadata()
 
     @property
@@ -61,15 +67,18 @@ class StatisticsError(RuntimeError):
 
 
 def calculate_passage_statistics(
-    passage: ProcessedPassage, *, window_size: int = DEFAULT_WINDOW_SIZE, check: bool = False
+    passage: ProcessedPassage, *, window_size: int = DEFAULT_WINDOW_SIZE,
+    discovery: DiscoveryConfig = DiscoveryConfig(), check: bool = False
 ) -> PassageStatistics:
     """Result indices correspond to the original words, sentences and paragraphs."""
-    metadata = StatisticsMetadata.for_passage(passage, window_size)
+    metadata = StatisticsMetadata.for_passage(passage, window_size, discovery)
     sentences, paragraphs = calculate_structure(passage)
     lengths = calculate_lengths(passage)
     habits, formatting, spelling = calculate_writing_habits(passage, lengths.reference_word_indices)
     grammar = calculate_grammar(passage, lengths.reference_word_indices)
     numerical = calculate_numerical(passage)
+    words = prepare_words(passage, grammar, lengths.reference_word_indices,
+                          numerical.numerical_word_indices)
     result = PassageStatistics(
         lengths=lengths,
         sentences=sentences,
@@ -82,7 +91,8 @@ def calculate_passage_statistics(
         punctuation=calculate_punctuation(passage),
         grammar=grammar,
         phrases=calculate_phrases(passage, grammar, lengths.reference_word_indices,
-                                  numerical.numerical_word_indices),
+                                  numerical.numerical_word_indices, words=words),
+        discovery=discover_passage(passage, words, discovery),
         metadata=metadata,
     )
     if check:
@@ -91,23 +101,26 @@ def calculate_passage_statistics(
 
 
 def calculate_run_statistics(
-    run: ProcessedRun, *, window_size: int = DEFAULT_WINDOW_SIZE, check: bool = False
+    run: ProcessedRun, *, window_size: int = DEFAULT_WINDOW_SIZE,
+    discovery: DiscoveryConfig = DiscoveryConfig(), check: bool = False
 ) -> RunStatistics:
     """Preserve all positions while reusing statistics for shared passage objects."""
     if not run.is_valid:
         raise ValueError("A valid processed run is required for statistics.")
-    metadata = StatisticsMetadata(window_size, run.versions)
+    metadata = StatisticsMetadata(window_size, run.versions, discovery=discovery)
     cache: dict[int, PassageStatistics] = {}
     results = []
     for number, passage in enumerate(run.passages, start=1):
         key = id(passage)
         if key not in cache:
             try:
-                cache[key] = calculate_passage_statistics(passage, window_size=window_size)
+                cache[key] = calculate_passage_statistics(
+                    passage, window_size=window_size, discovery=discovery)
             except Exception as exc:
                 raise StatisticsError(number) from exc
         results.append(cache[key])
-    report = RunStatistics(tuple(results), metadata)
+    comparison = compare_discoveries(tuple(s.discovery for s in results))
+    report = RunStatistics(tuple(results), comparison, metadata)
     if check:
         check_run_statistics(run, report)
     return report
