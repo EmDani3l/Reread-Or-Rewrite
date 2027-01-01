@@ -49,7 +49,7 @@ Texts 1 and 3 share only “chase” out of five distinct wording terms, giving
   Pair lookup rejects equal indices, negative indices, booleans and out-of-range indices.
 - Duplicate statistics objects share their vocabulary lookups. They keep separate
   matrix rows and columns. Each pair uses the same calculations regardless of labels.
-- `report.metadata.similarity_version` identifies the scoring policy. Phase 6C uses
+- `report.metadata.similarity_version` identifies the scoring policy. Phase 6D retains
   1.2.0. `report.metadata.statistics` retains the statistics settings and preprocessing
   versions. Store metadata separately from future presentation preferences.
 
@@ -88,16 +88,39 @@ positions. Each configured length has separate Jaccard, cosine and
 directional coverage matrices in both views. See [phrase similarity](phrase-similarity.md)
 for eligible sequences, per-pair frequencies and highlighting.
 
-## Verification
+## Interpretation and integration
 
-`calculate_similarity(statistics, check=True)` verifies input lookups, metadata,
-pair ordering, counts, vector magnitudes, dot products, scores, availability
-and matrix orientation. For an existing result use `check_similarity(statistics, report)` from
-`analysis.similarity_consistency` with the exact source statistics. A mismatch
-raises `SimilarityConsistencyError`. This optional check validates shared object
-references in memory. Use the earlier [statistics checks](statistics-consistency.md)
-to verify the underlying text processing.
+| Metric | What it captures | Limitation |
+| --- | --- | --- |
+| Vocabulary Jaccard | Shared distinct terms | Ignores repetition and order |
+| Vocabulary cosine | Relative frequency patterns | Ignores sequence order |
+| Phrase Jaccard | Shared consecutive wording | Sensitive to rearrangement |
+| Phrase cosine | Relative frequency of sequences | Common expressions can dominate |
+| Coverage | Fraction of source keys retained | Depends on the direction |
+| Normalised phrase scores | Shared sequences after supported spelling and lemma rules | Cannot establish equivalent meaning |
 
-Run `python -m unittest discover -s tests` in the project virtual environment.
-The tests include fixed examples, generated multisets with a fixed seed,
-deliberate report corruption and integration with the installed English model.
+Use each percentage separately. These scores are descriptive measures.
+They cannot establish authorship, AI involvement, originality or factual agreement.
+Longer sequences are sensitive to small edits. Show the eligible counts when
+interpreting short passages. A single shared phrase can give 100% on very little
+evidence. Names, categories and notes stay outside the analysis inputs.
+
+The scorer uses the Python standard library and existing sparse indexes.
+No scikit-learn dependency is needed for similarity. Supply a complete
+statistics report with its matching discovery tables. Scoring and reading
+results never invoke the language model. The report holds references to
+in-memory inputs, so any future storage format should preserve the original
+settings and avoid copying every source object into every pair.
+
+## Verification and performance
+
+Use `calculate_similarity(statistics, check=True)` for standard diagnostics.
+Use `check_similarity(statistics, report, evidence=True)` from
+`analysis.similarity_consistency` for a full audit including evidence rows.
+See [consistency checks](similarity-consistency.md) and the
+[similarity benchmark](similarity-benchmarks.md). Run
+`python -m unittest discover -s tests` from the repository root.
+
+Phase 6D retains preprocessing 1.0.0, statistics 1.4.0 and similarity 1.2.0.
+The unified analysis entry point, storage format and overall analysis version
+remain separate Phase 7 decisions.
