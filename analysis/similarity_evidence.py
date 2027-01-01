@@ -3,9 +3,11 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from heapq import nsmallest
+from math import sqrt
 from types import MappingProxyType
 from typing import Literal
 
+from .cosine import CosineSummary, sparse_overlap
 from .descriptive import PassageStatistics
 from .measures import FrequencyUnit, relative_frequency
 from .ngrams import Source
@@ -19,6 +21,13 @@ Group = Literal["shared", "first_only", "second_only"]
 class VocabularyIndex:
     source: Source = field(repr=False)
     entries: Mapping[str, VocabularyEntry] = field(repr=False)
+    squared_magnitude: int = field(init=False)
+    magnitude: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        squared = sum(entry.frequency ** 2 for entry in self.entries.values())
+        object.__setattr__(self, "squared_magnitude", squared)
+        object.__setattr__(self, "magnitude", sqrt(squared))
 
     @classmethod
     def build(cls, source: Source, vocabulary: VocabularyStatistics) -> "VocabularyIndex":
@@ -65,25 +74,66 @@ class TermEvidence:
         return relative_frequency(self.count, len(self.source.words), unit)
 
 
+def frequency_difference(first: int, second: int, first_words: int, second_words: int,
+                         unit: FrequencyUnit = 25) -> int | float | None:
+    """Second minus first. Cross-multiply before division for exact rate equality."""
+    if unit == "raw":
+        return second - first
+    if type(unit) is not int or unit not in (10, 25):
+        raise ValueError("Choose 'raw', 10 or 25.")
+    if not first_words or not second_words:
+        return None
+    return unit * (second * first_words - first * second_words) / (first_words * second_words)
+
+
 @dataclass(frozen=True, slots=True)
 class EvidenceRow:
     term: str
     first: TermEvidence
     second: TermEvidence
+    _summary: CosineSummary = field(repr=False)
+
+    def difference(self, unit: FrequencyUnit = 25) -> int | float | None:
+        return frequency_difference(self.first.count, self.second.count,
+                                    len(self.first.source.words), len(self.second.source.words), unit)
+
+    def absolute_difference(self, unit: FrequencyUnit = 25) -> int | float | None:
+        delta = self.difference(unit)
+        return None if delta is None else abs(delta)
+
+    @property
+    def product(self) -> int:
+        return self.first.count * self.second.count
+
+    @property
+    def contribution(self) -> float | None:
+        return self._summary.contribution(self.product)
+
+    @property
+    def contribution_points(self) -> float | None:
+        return self._summary.points(self.product)
+
+    @property
+    def contribution_share(self) -> float | None:
+        return self._summary.share(self.product)
 
     def values(self, unit: FrequencyUnit = "raw") -> tuple[int | float | None, int | float | None]:
         return self.first.rate(unit), self.second.rate(unit)
 
 
-def term_evidence(a: VocabularyIndex, b: VocabularyIndex, term: str) -> EvidenceRow:
+def term_evidence(a: VocabularyIndex, b: VocabularyIndex, term: str, *,
+                  summary: CosineSummary | None = None) -> EvidenceRow:
     left, right = a.entries.get(term), b.entries.get(term)
     if left is None and right is None:
         raise KeyError("Term absent from both passages.")
-    return EvidenceRow(term, TermEvidence(left, a.source), TermEvidence(right, b.source))
+    if summary is None:
+        _, summary = sparse_overlap(a, b)
+    return EvidenceRow(term, TermEvidence(left, a.source), TermEvidence(right, b.source), summary)
 
 
 def evidence_page(a: VocabularyIndex, b: VocabularyIndex, group: Group, *,
-                  offset: int, limit: int) -> tuple[EvidenceRow, ...]:
+                  offset: int, limit: int,
+                  summary: CosineSummary | None = None) -> tuple[EvidenceRow, ...]:
     """Rank by combined frequency, then alphabetical key, materialising only requested rows."""
     if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
         raise ValueError("Use a nonnegative offset and a positive limit.")
@@ -101,4 +151,6 @@ def evidence_page(a: VocabularyIndex, b: VocabularyIndex, group: Group, *,
         return -frequency, k.casefold(), k
 
     page = nsmallest(offset + limit, keys, key=rank)
-    return tuple(term_evidence(a, b, k) for k in page[offset:])
+    if summary is None:
+        _, summary = sparse_overlap(a, b)
+    return tuple(term_evidence(a, b, k, summary=summary) for k in page[offset:])
