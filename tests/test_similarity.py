@@ -102,7 +102,14 @@ class TestSimilarity(TestCase):
         other = calculate_run_statistics(self.submission, window_size=2, discovery=DiscoveryConfig(3, 7))
         report = calculate_similarity(other, check=True)
         self.assertNotEqual(self.s.metadata, report.metadata)
-        self.assertEqual(self.s.pairs, report.pairs)
+        for before, after in zip(self.s.pairs, report.pairs, strict=True):
+            self.assertEqual(before.positions, after.positions)
+            self.assertEqual(before.wording, after.wording)
+            self.assertEqual(before.content, after.content)
+            self.assertNotEqual(before.phrases.config, after.phrases.config)
+            for n in (3, 4, 5):
+                for view in ("wording", "normalised"):
+                    self.assertEqual(before.phrases.at(n, view), after.phrases.at(n, view))
 
     def test_display_independent(self):
         self.stats.discovery.rows(PhraseQuery(limit=1, condensed=True))
