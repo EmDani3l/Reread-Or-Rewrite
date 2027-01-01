@@ -10,6 +10,7 @@ from .similarity_evidence import ComparisonInputs
 from .similarity_matrix import (
     Metric, PhraseMatrix, PhraseMetric, SimilarityMatrix, build_matrix, build_phrase_matrix,
 )
+from .similarity_timing import stage
 from .similarity_version import SimilarityMetadata
 from .statistics_version import StatisticsMetadata
 from .vocabulary_similarity import VocabularyComparison, compare_vocabulary
@@ -78,7 +79,8 @@ def calculate_similarity(statistics: RunStatistics, *, check: bool = False) -> S
             raise ValueError("Inconsistent passage statistics settings.")
         key = id(passage)
         if key not in cache:
-            cache[key] = ComparisonInputs.build(passage)
+            with stage("VocabIndex"):
+                cache[key] = ComparisonInputs.build(passage)
         inputs.append(cache[key])
     discovery = statistics.discovery
     if (discovery.config != metadata.discovery or len(discovery.passages) != len(inputs)
@@ -89,9 +91,12 @@ def calculate_similarity(statistics: RunStatistics, *, check: bool = False) -> S
     results = []
     for pair in positions:
         a, b = inputs[pair.first], inputs[pair.second]
-        results.append(PairwiseComparison(pair, compare_vocabulary(a.wording, b.wording),
-                                          compare_vocabulary(a.content, b.content),
-                                          phrases.pair(pair.first, pair.second)))
+        with stage("VocabScore"):
+            wording = compare_vocabulary(a.wording, b.wording)
+            content = compare_vocabulary(a.content, b.content)
+        with stage("PhraseScore"):
+            sequences = phrases.pair(pair.first, pair.second)
+        results.append(PairwiseComparison(pair, wording, content, sequences))
     report = SimilarityReport(tuple(inputs), tuple(results), SimilarityMetadata(metadata))
     if check:
         from .similarity_consistency import check_similarity
