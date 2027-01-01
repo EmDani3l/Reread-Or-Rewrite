@@ -11,9 +11,11 @@ from .similarity_scores import SimilarityScore
 if TYPE_CHECKING:
     from .similarity import SimilarityReport
 
-Metric = Literal["wording_jaccard", "content_jaccard", "wording_coverage", "content_coverage"]
+Metric = Literal["wording_jaccard", "content_jaccard", "wording_coverage", "content_coverage",
+                 "wording_cosine", "content_cosine"]
 METRICS: tuple[Metric, ...] = ("wording_jaccard", "content_jaccard",
-                              "wording_coverage", "content_coverage")
+                              "wording_coverage", "content_coverage",
+                              "wording_cosine", "content_cosine")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,8 +50,9 @@ def build_matrix(report: SimilarityReport, metric: Metric) -> SimilarityMatrix:
     for comparison in report.pairs:
         i, j = comparison.positions.first, comparison.positions.second
         result = comparison.wording if wording else comparison.content
-        cells[i, j] = result.first_coverage if coverage else result.jaccard
-        back = result.second_coverage if coverage else result.jaccard
+        symmetric = result.cosine if metric.endswith("_cosine") else result.jaccard
+        cells[i, j] = result.first_coverage if coverage else symmetric
+        back = result.second_coverage if coverage else symmetric
         cells[j, i] = back.reversed()
     positions = range(report.passage_count)
     return SimilarityMatrix(metric, tuple(tuple(cells[i, j] for j in positions) for i in positions))
