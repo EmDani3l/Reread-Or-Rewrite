@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass
 from math import isfinite
-from typing import Literal
+from typing import Literal, get_args
 
-Reason = Literal["no_vocabulary_first", "no_vocabulary_second", "no_vocabulary_both"]
+Reason = Literal["no_vocabulary_first", "no_vocabulary_second", "no_vocabulary_both",
+                 "no_ngrams_first", "no_ngrams_second", "no_ngrams_both"]
+_REASONS = get_args(Reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,7 +16,7 @@ class SimilarityScore:
 
     def __post_init__(self) -> None:
         if self.value is None:
-            if self.reason not in ("no_vocabulary_first", "no_vocabulary_second", "no_vocabulary_both"):
+            if self.reason not in _REASONS:
                 raise ValueError("An unavailable score needs a valid reason.")
         elif (self.reason is not None or type(self.value) not in (float, int)
               or not 0 <= self.value <= 1 or not isfinite(self.value)):
@@ -33,4 +35,8 @@ class SimilarityScore:
             return SimilarityScore(None, "no_vocabulary_second")
         if self.reason == "no_vocabulary_second":
             return SimilarityScore(None, "no_vocabulary_first")
+        if self.reason == "no_ngrams_first":
+            return SimilarityScore(None, "no_ngrams_second")
+        if self.reason == "no_ngrams_second":
+            return SimilarityScore(None, "no_ngrams_first")
         return self
