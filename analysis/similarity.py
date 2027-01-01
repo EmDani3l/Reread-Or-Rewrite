@@ -3,9 +3,13 @@
 from dataclasses import dataclass, field, replace
 
 from .descriptive import RunStatistics
+from .ngrams import View
 from .pairwise import PassagePair, check_position, passage_pairs
+from .phrase_similarity import PairPhrases, PhraseScorer
 from .similarity_evidence import ComparisonInputs
-from .similarity_matrix import Metric, SimilarityMatrix, build_matrix
+from .similarity_matrix import (
+    Metric, PhraseMatrix, PhraseMetric, SimilarityMatrix, build_matrix, build_phrase_matrix,
+)
 from .similarity_version import SimilarityMetadata
 from .statistics_version import StatisticsMetadata
 from .vocabulary_similarity import VocabularyComparison, compare_vocabulary
@@ -16,10 +20,11 @@ class PairwiseComparison:
     positions: PassagePair
     wording: VocabularyComparison
     content: VocabularyComparison
+    phrases: PairPhrases
 
     def reversed(self) -> "PairwiseComparison":
         return PairwiseComparison(self.positions.reversed(), self.wording.reversed(),
-                                  self.content.reversed())
+                                  self.content.reversed(), self.phrases.reversed())
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,9 +54,12 @@ class SimilarityReport:
     def matrix(self, metric: Metric) -> SimilarityMatrix:
         return build_matrix(self, metric)
 
+    def phrase_matrix(self, n: int, view: View = "wording", metric: PhraseMetric = "jaccard") -> PhraseMatrix:
+        return build_phrase_matrix(self, n, view, metric)
+
 
 def calculate_similarity(statistics: RunStatistics, *, check: bool = False) -> SimilarityReport:
-    """Prepare two lookups per distinct result and score every unique pair once."""
+    """Score both vocabulary views and the configured phrase indexes for every pair."""
     if not isinstance(statistics, RunStatistics):
         raise TypeError("Expected a completed RunStatistics report.")
     positions = passage_pairs(statistics.passage_count)
@@ -72,11 +80,18 @@ def calculate_similarity(statistics: RunStatistics, *, check: bool = False) -> S
         if key not in cache:
             cache[key] = ComparisonInputs.build(passage)
         inputs.append(cache[key])
+    discovery = statistics.discovery
+    if (discovery.config != metadata.discovery or len(discovery.passages) != len(inputs)
+            or any(p.discovery is not d or d.config != discovery.config
+                   for p, d in zip(statistics.passages, discovery.passages, strict=True))):
+        raise ValueError("Phrase discovery does not match the supplied passages.")
+    phrases = PhraseScorer(discovery)
     results = []
     for pair in positions:
         a, b = inputs[pair.first], inputs[pair.second]
         results.append(PairwiseComparison(pair, compare_vocabulary(a.wording, b.wording),
-                                          compare_vocabulary(a.content, b.content)))
+                                          compare_vocabulary(a.content, b.content),
+                                          phrases.pair(pair.first, pair.second)))
     report = SimilarityReport(tuple(inputs), tuple(results), SimilarityMetadata(metadata))
     if check:
         from .similarity_consistency import check_similarity
