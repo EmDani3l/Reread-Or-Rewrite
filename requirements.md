@@ -130,13 +130,17 @@ The revision has twice as many commas but uses them at the same rate. Keep the u
 
 ### 3.4 Similarity between passages
 
-For two passages, display one score per metric. For three or more, show a labelled matrix for each metric. Calculate each pair once and mirror its score across the diagonal. With three passages A, B and C, the pairs are A–B, A–C and B–C.
+For two passages, display one score per metric. For three or more, show a labelled matrix for each metric. Calculate each pair once. Mirror Jaccard and cosine across the diagonal. Show coverage from each row to each column. With three passages A, B and C, the pairs are A–B, A–C and B–C.
 
-| Proposed metric | Calculation | What a higher score means |
+| Metric | Calculation | What a higher score means |
 | --- | --- | --- |
 | Vocabulary overlap | Jaccard similarity of the sets of distinct words. Divide the number shared by the number present in either passage. | More of the vocabulary is shared. |
 | Word frequency similarity | Cosine similarity of word count vectors aligned to the same vocabulary. Include a zero for a word absent from one passage. | The passages use words in more similar proportions. |
 | Phrase overlap | Jaccard similarity of distinct sequences of the same length, using the same sequence rules in both passages. | More exact word sequences are shared. |
+| Phrase frequency similarity | Cosine similarity of raw counts at the same phrase length. | Shared sequences occur in more similar proportions. |
+| Directional coverage | Divide shared distinct keys by the number of distinct keys in the source passage. | More source words or phrases are retained. |
+
+Use wording and content for vocabulary. Use wording and normalised views for phrases. Report each configured length separately, defaulting to 2–5 words within the supported range of 2–10. Keep stop words and respect sentence, punctuation and exclusion boundaries. Count all eligible starts, including overlaps.
 
 Display each score separately as a percentage. If a passage lacks the words or eligible phrases required by a metric, show **N/A** and explain why. Reserve **0%** for a valid comparison with no overlap. The scores describe wording and usage. They do not establish shared meaning, quality or authorship.
 
@@ -197,9 +201,9 @@ Build one Django application with a separate Python analysis package. The packag
 | Backend | Python and Django 5.2 LTS | Handle routes, forms, validation, sessions, ownership checks, analysis calls and page rendering. |
 | Text processing | spaCy with the English `en_core_web_sm` pipeline | Split text into tokens and sentences, identify parts of speech and locate patterns. |
 | Counts and statistics | Python `collections.Counter`, `statistics`, `re`, sets and `itertools` | Count occurrences, measure sentence lengths, match patterns and enumerate passage pairs. |
-| Similarity | Python sets and scikit-learn | Calculate Jaccard overlap and cosine similarity. |
+| Similarity | Python standard library and sparse frequency indexes | Calculate Jaccard, cosine and directional coverage for vocabulary and phrases. |
 | Persistence | Django ORM and SQLite locally | Store accounts, runs, passages and result data across restarts. Consider PostgreSQL for a shared deployment. |
-| Testing | pytest and pytest-django | Verify analysis functions, page behaviour, database operations and account isolation. |
+| Testing | Python `unittest` for analysis, pytest and pytest-django for planned web tests | Verify analysis functions, page behaviour, database operations and account isolation. |
 
 ### 4.2 From submission to saved results
 
