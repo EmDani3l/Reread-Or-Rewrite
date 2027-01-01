@@ -1,9 +1,11 @@
-"""Compare distinct terms in one view, preserving the two input orientations."""
+"""Compare distinct terms and raw frequencies in one view, preserving the two input orientations."""
 
 from dataclasses import dataclass, field
 
+from .cosine import CosineSummary, sparse_overlap
+from .frequency_comparison import FrequencyQuery, frequency_page
 from .similarity_evidence import EvidenceRow, Group, VocabularyIndex, evidence_page, term_evidence
-from .similarity_scores import Reason, SimilarityScore
+from .similarity_scores import SimilarityScore
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +16,23 @@ class VocabularyComparison:
     jaccard: SimilarityScore
     first_coverage: SimilarityScore
     second_coverage: SimilarityScore
+    frequency_summary: CosineSummary
+
+    @property
+    def cosine(self) -> SimilarityScore:
+        return self.frequency_summary.score
+
+    @property
+    def dot_product(self) -> int:
+        return self.frequency_summary.dot_product
+
+    @property
+    def first_magnitude(self) -> float:
+        return self.first.magnitude
+
+    @property
+    def second_magnitude(self) -> float:
+        return self.second.magnitude
 
     @property
     def first_count(self) -> int:
@@ -37,30 +56,26 @@ class VocabularyComparison:
 
     def evidence(self, group: Group = "shared", *, offset: int = 0,
                  limit: int = 25) -> tuple[EvidenceRow, ...]:
-        return evidence_page(self.first, self.second, group, offset=offset, limit=limit)
+        return evidence_page(self.first, self.second, group, offset=offset, limit=limit,
+                             summary=self.frequency_summary)
+
+    def frequencies(self, query: FrequencyQuery = FrequencyQuery()) -> tuple[EvidenceRow, ...]:
+        return frequency_page(self.first, self.second, self.frequency_summary, query)
 
     def term(self, key: str) -> EvidenceRow:
-        return term_evidence(self.first, self.second, key)
+        return term_evidence(self.first, self.second, key, summary=self.frequency_summary)
 
     def reversed(self) -> "VocabularyComparison":
         return VocabularyComparison(self.second, self.first, self.shared_count,
                                     self.jaccard.reversed(), self.second_coverage.reversed(),
-                                    self.first_coverage.reversed())
+                                    self.first_coverage.reversed(), self.frequency_summary.reversed())
 
 
 def compare_vocabulary(a: VocabularyIndex, b: VocabularyIndex) -> VocabularyComparison:
     left, right = len(a.entries), len(b.entries)
+    shared, summary = sparse_overlap(a, b)
     if not left or not right:
-        reason: Reason
-        if not left and not right:
-            reason = "no_vocabulary_both"
-        elif not left:
-            reason = "no_vocabulary_first"
-        else:
-            reason = "no_vocabulary_second"
-        missing = SimilarityScore(None, reason)
-        return VocabularyComparison(a, b, 0, missing, missing, missing)
-
-    shared = left if a is b else len(a.entries.keys() & b.entries.keys())
+        missing = summary.score
+        return VocabularyComparison(a, b, 0, missing, missing, missing, summary)
     return VocabularyComparison(a, b, shared, SimilarityScore(shared / (left + right - shared)),
-                                SimilarityScore(shared / left), SimilarityScore(shared / right))
+                                SimilarityScore(shared / left), SimilarityScore(shared / right), summary)
