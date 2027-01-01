@@ -1,10 +1,10 @@
-"""Sparse, unweighted cosine statistics for one pair of vocabulary views."""
+"""Sparse, unweighted cosine statistics for vocabulary and phrase comparisons."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isclose
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from .similarity_scores import SimilarityScore
 
@@ -59,6 +59,19 @@ def sparse_overlap(a: VocabularyIndex, b: VocabularyIndex) -> tuple[int, CosineS
             shared += 1
             dot += entry.frequency * other.frequency
 
+    return shared, cosine_summary(dot, a, b)
+
+
+class Magnitude(Protocol):
+    @property
+    def squared_magnitude(self) -> int: ...
+
+    @property
+    def magnitude(self) -> float: ...
+
+
+def cosine_summary(dot: int, a: Magnitude, b: Magnitude) -> CosineSummary:
+    """Combine a nonempty pair's exact dot product with its cached norms."""
     # Test proportionality exactly before using floating-point magnitudes.
     bound = a.squared_magnitude * b.squared_magnitude
     if dot * dot > bound:
@@ -69,4 +82,4 @@ def sparse_overlap(a: VocabularyIndex, b: VocabularyIndex) -> tuple[int, CosineS
         value = dot / (a.magnitude * b.magnitude)
         if value > 1.0 and isclose(value, 1.0, rel_tol=1e-15):
             value = 1.0
-    return shared, CosineSummary(dot, SimilarityScore(value))
+    return CosineSummary(dot, SimilarityScore(value))
