@@ -1,6 +1,6 @@
 """Verify a similarity report using the original ranked vocabulary entries."""
 
-from math import isclose
+from math import isclose, sqrt
 
 from .descriptive import RunStatistics
 from .similarity import SimilarityReport
@@ -24,6 +24,9 @@ def _require(condition: bool, message: str) -> None:
 
 def _index(index: VocabularyIndex, original: VocabularyStatistics) -> None:
     _require(len(index.entries) == len(original.entries), "Vocabulary size disagrees.")
+    squared = sum(e.frequency * e.frequency for e in original.entries)
+    _require(type(index.squared_magnitude) is int and index.squared_magnitude == squared
+             and index.magnitude == sqrt(squared), "Incorrect frequency magnitude.")
     for entry in original.entries:
         _require(index.entries.get(entry.term) is entry and entry.frequency > 0
                  and entry.written_word_count == len(index.source.words)
@@ -34,7 +37,11 @@ def _index(index: VocabularyIndex, original: VocabularyStatistics) -> None:
 def _scores(view: VocabularyComparison, a: VocabularyIndex, b: VocabularyIndex) -> None:
     _require(view.first is a and view.second is b, "Incorrect comparison orientation.")
     left, right = set(a.entries), set(b.entries)
-    shared = sum(key in right for key in left)
+    common = left & right
+    shared = len(common)
+    dot = sum(a.entries[t].frequency * b.entries[t].frequency for t in common)
+    _require(type(view.dot_product) is int and view.dot_product == dot,
+             "Incorrect frequency dot product.")
     union = len(left | right)
     _require(type(view.shared_count) is int and view.shared_count == shared
              and view.union_count == union and view.first_only_count == len(left - right)
@@ -43,9 +50,14 @@ def _scores(view: VocabularyComparison, a: VocabularyIndex, b: VocabularyIndex) 
     if not left or not right:
         reason = ("no_vocabulary_both" if not left and not right
                   else "no_vocabulary_second" if left else "no_vocabulary_first")
-        _require(all(s.value is None and s.reason == reason for s in scores),
+        _require(all(s.value is None and s.reason == reason for s in (*scores, view.cosine)),
                  "Incorrect unavailable score or reason.")
         return
+    bound = a.squared_magnitude * b.squared_magnitude
+    value = view.cosine.value
+    _require(dot * dot <= bound and view.cosine.reason is None and value is not None
+             and 0 <= value <= 1 and isclose(value, dot / sqrt(bound), rel_tol=1e-12)
+             and (dot * dot != bound or value == 1.0), "Incorrect cosine similarity.")
     for score, denominator in zip(scores, (union, len(left), len(right)), strict=True):
         _require(score.reason is None and score.value is not None and 0 <= score.value <= 1
                  and isclose(score.value * denominator, shared, rel_tol=1e-12),
@@ -91,7 +103,12 @@ def _check(statistics: RunStatistics, report: SimilarityReport) -> None:
                     continue
                 item = report.pair(i, j)
                 view = item.wording if wording else item.content
-                target = view.jaccard if metric.endswith("_jaccard") else view.first_coverage
+                if metric.endswith("_cosine"):
+                    target = view.cosine
+                elif metric.endswith("_jaccard"):
+                    target = view.jaccard
+                else:
+                    target = view.first_coverage
                 _require(matrix.cell(i, j) == target, "Incorrect matrix orientation.")
 
 
