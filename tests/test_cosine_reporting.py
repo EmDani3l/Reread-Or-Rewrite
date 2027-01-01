@@ -82,7 +82,9 @@ class TestCosineReporting(TestCase):
         self.assertEqual(v.term("red").contribution_points, 80)
 
     def test_unrelated_passages_do_not_change_scores(self):
-        stats = replace(self.stats, passages=self.stats.passages[:2])
+        # Build the corresponding two-passage discovery tables as well.
+        items = (prepared("red red blue"), prepared("blue green"))
+        stats = calculate_run_statistics(ProcessedRun(items, (), (), None))
         self.assertEqual(calculate_similarity(stats, check=True).pair(0, 1), self.report.pair(0, 1))
 
     def test_metrics_and_evidence_reuse_counts(self):
