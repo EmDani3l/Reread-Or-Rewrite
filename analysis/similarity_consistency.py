@@ -30,11 +30,37 @@ def _index(index: VocabularyIndex, original: VocabularyStatistics) -> None:
     squared = sum(e.frequency * e.frequency for e in original.entries)
     _require(type(index.squared_magnitude) is int and index.squared_magnitude == squared
              and index.magnitude == sqrt(squared), "Incorrect frequency magnitude.")
+    _require(sum(e.frequency for e in original.entries) == original.total_terms,
+             "Vocabulary frequency total disagrees.")
     for entry in original.entries:
         _require(index.entries.get(entry.term) is entry and entry.frequency > 0
                  and entry.written_word_count == len(index.source.words)
                  and all(0 <= i < entry.written_word_count for i in entry.word_indices),
                  "Invalid term frequency or source evidence.")
+
+
+def _relationships(view: VocabularyComparison | PhraseComparison) -> None:
+    """Verify relationships common to both sets of scores, using exact counts first."""
+    shared = view.shared_count
+    _require(view.union_count == shared + view.first_only_count + view.second_only_count
+             and 0 <= shared <= min(view.first_count, view.second_count)
+             and (view.dot_product > 0) == (shared > 0), "Inconsistent overlap counts.")
+    if not view.first_count or not view.second_count:
+        return  # The view-specific checks verify the exact missing-input reason.
+    scores = (view.jaccard, view.first_coverage, view.second_coverage, view.cosine)
+    for score in scores:
+        _require(type(score.value) in (float, int) and score.value is not None
+                 and 0 <= score.value <= 1 and (score.value > 0) == (shared > 0),
+                 "Invalid available score or zero-overlap relationship.")
+    j, a, b = view.jaccard.value, view.first_coverage.value, view.second_coverage.value
+    _require(j is not None and a is not None and b is not None and j <= min(a, b)
+             and (j == 1) == (shared == view.union_count)
+             and (a == 1) == (shared == view.first_count)
+             and (b == 1) == (shared == view.second_count), "Inconsistent directional coverage.")
+    squared = view.dot_product ** 2
+    bound = view.first.squared_magnitude * view.second.squared_magnitude
+    _require(squared <= bound and (squared != bound or (view.cosine.value == 1 and j == 1)),
+             "Invalid proportional frequency vectors.")
 
 
 def _scores(view: VocabularyComparison, a: VocabularyIndex, b: VocabularyIndex) -> None:
@@ -49,6 +75,7 @@ def _scores(view: VocabularyComparison, a: VocabularyIndex, b: VocabularyIndex) 
     _require(type(view.shared_count) is int and view.shared_count == shared
              and view.union_count == union and view.first_only_count == len(left - right)
              and view.second_only_count == len(right - left), "Invalid vocabulary counts.")
+    _relationships(view)
     scores = (view.jaccard, view.first_coverage, view.second_coverage)
     if not left or not right:
         reason = ("no_vocabulary_both" if not left and not right
@@ -78,6 +105,7 @@ def _phrase_scores(result: PhraseComparison, a: NGramIndex, b: NGramIndex, share
              "Incorrect distinct phrase counts.")
     _require(type(result.dot_product) is int and result.dot_product == dot,
              "Incorrect phrase dot product.")
+    _relationships(result)
     scores = (result.jaccard, result.first_coverage, result.second_coverage, result.cosine)
     if not left or not right:
         reason = ("no_ngrams_both" if not left and not right
@@ -110,6 +138,9 @@ def _phrases(statistics: RunStatistics, report: SimilarityReport) -> None:
     for view in views:
         for n in config.lengths:
             table = discovery.at(n, view)
+            _require(len(table.indexes) == len(table.pair_counts) == size
+                     and all(len(row) == size for row in table.pair_counts),
+                     "Incorrect discovery comparison dimensions.")
             matrices = tuple(report.phrase_matrix(n, view, m) for m in PHRASE_METRICS)
             for metric, matrix in zip(PHRASE_METRICS, matrices, strict=True):
                 _require((matrix.metric, matrix.n, matrix.view) == (metric, n, view)
@@ -125,7 +156,8 @@ def _phrases(statistics: RunStatistics, report: SimilarityReport) -> None:
                 result = pair.phrases.at(n, view)
                 for position, vector in ((i, result.first), (j, result.second)):
                     index = statistics.passages[position].discovery.at(n, view)
-                    _require(index is vector.index and index is table.indexes[position] and index.n == n,
+                    _require(index is vector.index and index is table.indexes[position] and index.n == n
+                             and index.source is statistics.passages[position].discovery.source,
                              "Incorrect phrase index or orientation.")
                     if id(index) in seen:
                         _require(seen[id(index)] is vector, "Phrase index measured twice.")
@@ -135,6 +167,8 @@ def _phrases(statistics: RunStatistics, report: SimilarityReport) -> None:
                     _require(type(vector.total) is int and vector.total == index.total
                              and type(vector.squared_magnitude) is int and vector.squared_magnitude == squared
                              and vector.magnitude == sqrt(squared), "Incorrect phrase vector.")
+                _require(table.shared_count(i, j) == table.shared_count(j, i),
+                         "Asymmetric discovery counts.")
                 _phrase_scores(result, table.indexes[i], table.indexes[j], table.shared_count(i, j))
                 forward = (result.jaccard, result.cosine, result.first_coverage)
                 backward = (result.jaccard, result.cosine, result.second_coverage)
@@ -195,10 +229,13 @@ def _check(statistics: RunStatistics, report: SimilarityReport) -> None:
                 _require(matrix.cell(i, j) == target, "Incorrect matrix orientation.")
 
 
-def check_similarity(statistics: RunStatistics, report: SimilarityReport) -> None:
+def check_similarity(statistics: RunStatistics, report: SimilarityReport, *, evidence: bool = False) -> None:
     """Check calculated results without preprocessing, changing data or logging text."""
     try:
         _check(statistics, report)
+        if evidence:
+            from .similarity_audit import audit_evidence
+            audit_evidence(statistics, report)
     except SimilarityConsistencyError:
         raise
     except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
