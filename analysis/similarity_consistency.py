@@ -1,11 +1,14 @@
-"""Verify a similarity report using the original ranked vocabulary entries."""
+"""Verify a similarity report using the source vocabulary and phrase indexes."""
 
 from math import isclose, sqrt
 
 from .descriptive import RunStatistics
+from .ngram_statistics import NGramIndex
+from .ngrams import View
+from .phrase_similarity import PhraseComparison, PhraseVector
 from .similarity import SimilarityReport
 from .similarity_evidence import ComparisonInputs, VocabularyIndex
-from .similarity_matrix import METRICS
+from .similarity_matrix import METRICS, PHRASE_METRICS
 from .similarity_scores import SimilarityScore
 from .similarity_version import SimilarityMetadata
 from .validation import DEFAULT_LIMITS
@@ -64,6 +67,82 @@ def _scores(view: VocabularyComparison, a: VocabularyIndex, b: VocabularyIndex) 
                  "Score disagrees with the vocabulary sets.")
 
 
+def _phrase_scores(result: PhraseComparison, a: NGramIndex, b: NGramIndex, shared: int) -> None:
+    left, right = a.positions, b.positions
+    common = left.keys() & right.keys()
+    dot = sum(len(left[k]) * len(right[k]) for k in common)
+    _require(type(result.shared_count) is int and result.shared_count == shared == len(common)
+             and result.union_count == len(left.keys() | right.keys())
+             and result.first_only_count == len(left) - shared
+             and result.second_only_count == len(right) - shared,
+             "Incorrect distinct phrase counts.")
+    _require(type(result.dot_product) is int and result.dot_product == dot,
+             "Incorrect phrase dot product.")
+    scores = (result.jaccard, result.first_coverage, result.second_coverage, result.cosine)
+    if not left or not right:
+        reason = ("no_ngrams_both" if not left and not right
+                  else "no_ngrams_second" if left else "no_ngrams_first")
+        _require(all(score.value is None and score.reason == reason for score in scores),
+                 "Incorrect unavailable phrase score.")
+        return
+    bound = result.first.squared_magnitude * result.second.squared_magnitude
+    expected = (shared / result.union_count, shared / len(left), shared / len(right), dot / sqrt(bound))
+    for score, target in zip(scores, expected, strict=True):
+        _require(score.reason is None and score.value is not None and 0 <= score.value <= 1
+                 and isclose(score.value, target, rel_tol=1e-12)
+                 and (target != 1 or score.value == 1), "Incorrect phrase similarity.")
+
+
+def _phrases(statistics: RunStatistics, report: SimilarityReport) -> None:
+    discovery = statistics.discovery
+    config = statistics.metadata.discovery
+    size = report.passage_count
+    _require(discovery.config == config and len(discovery.passages) == size
+             and all(p.discovery is d and d.config == config
+                     for p, d in zip(statistics.passages, discovery.passages, strict=True)),
+             "Incorrect phrase discovery inputs.")
+    for pair in report.pairs:
+        _require(pair.phrases.config == config and len(pair.phrases.wording)
+                 == len(pair.phrases.normalised) == len(config.lengths), "Incorrect phrase lengths.")
+
+    seen: dict[int, PhraseVector] = {}
+    views: tuple[View, ...] = ("wording", "normalised")
+    for view in views:
+        for n in config.lengths:
+            table = discovery.at(n, view)
+            matrices = tuple(report.phrase_matrix(n, view, m) for m in PHRASE_METRICS)
+            for metric, matrix in zip(PHRASE_METRICS, matrices, strict=True):
+                _require((matrix.metric, matrix.n, matrix.view) == (metric, n, view)
+                         and len(matrix.scores) == size and all(len(row) == size for row in matrix.scores),
+                         "Incorrect phrase matrix settings or dimensions.")
+                for i, index in enumerate(table.indexes):
+                    target = (SimilarityScore(1.0) if index.distinct
+                              else SimilarityScore(None, "no_ngrams_both"))
+                    _require(matrix.cell(i, i) == target, "Incorrect phrase diagonal.")
+
+            for pair in report.pairs:
+                i, j = pair.positions.first, pair.positions.second
+                result = pair.phrases.at(n, view)
+                for position, vector in ((i, result.first), (j, result.second)):
+                    index = statistics.passages[position].discovery.at(n, view)
+                    _require(index is vector.index and index is table.indexes[position] and index.n == n,
+                             "Incorrect phrase index or orientation.")
+                    if id(index) in seen:
+                        _require(seen[id(index)] is vector, "Phrase index measured twice.")
+                        continue
+                    seen[id(index)] = vector
+                    squared = sum(len(v) ** 2 for v in index.positions.values())
+                    _require(type(vector.total) is int and vector.total == index.total
+                             and type(vector.squared_magnitude) is int and vector.squared_magnitude == squared
+                             and vector.magnitude == sqrt(squared), "Incorrect phrase vector.")
+                _phrase_scores(result, table.indexes[i], table.indexes[j], table.shared_count(i, j))
+                forward = (result.jaccard, result.cosine, result.first_coverage)
+                backward = (result.jaccard, result.cosine, result.second_coverage)
+                for m, a, b in zip(matrices, forward, backward, strict=True):
+                    _require(m.cell(i, j) == a and m.cell(j, i) == b.reversed(),
+                             "Incorrect phrase matrix orientation.")
+
+
 def _check(statistics: RunStatistics, report: SimilarityReport) -> None:
     n = statistics.passage_count
     _require(2 <= n <= DEFAULT_LIMITS.max_passages and report.passage_count == n
@@ -88,6 +167,8 @@ def _check(statistics: RunStatistics, report: SimilarityReport) -> None:
         _scores(pair.wording, a.wording, b.wording)
         _scores(pair.content, a.content, b.content)
 
+    _phrases(statistics, report)
+
     for metric in METRICS:
         matrix = report.matrix(metric)
         wording = metric.startswith("wording_")
@@ -101,8 +182,10 @@ def _check(statistics: RunStatistics, report: SimilarityReport) -> None:
             for j in range(n):
                 if i == j:
                     continue
-                item = report.pair(i, j)
+                item = report.pair(min(i, j), max(i, j))
                 view = item.wording if wording else item.content
+                if i > j:
+                    view = view.reversed()
                 if metric.endswith("_cosine"):
                     target = view.cosine
                 elif metric.endswith("_jaccard"):
@@ -118,5 +201,5 @@ def check_similarity(statistics: RunStatistics, report: SimilarityReport) -> Non
         _check(statistics, report)
     except SimilarityConsistencyError:
         raise
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+    except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
         raise SimilarityConsistencyError("Malformed similarity report.") from exc
