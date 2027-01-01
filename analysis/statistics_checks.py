@@ -77,8 +77,14 @@ def check_indexes(p: ProcessedPassage, words: tuple[Word, ...], result: PassageD
     source = result.source
     require(result.config == config and source == make_source(p, words),
             "Incorrect discovery source or settings.")
+    check_stored_indexes(result)
+
+
+def check_stored_indexes(result: PassageDiscovery) -> None:
+    """Validate all windows against stored word segments without rebuilding a source."""
+    source = result.source
     locations = _segments(source)
-    for n, wording, normalised in zip(config.lengths, result.wording, result.normalised, strict=True):
+    for n, wording, normalised in zip(result.config.lengths, result.wording, result.normalised, strict=True):
         _index(wording, source, locations, n, "wording")
         _index(normalised, source, locations, n, "normalised")
 
