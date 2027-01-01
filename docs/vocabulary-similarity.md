@@ -30,10 +30,10 @@ and 42.86% for the longer source. Reversing the pair swaps the coverage values.
 
 “Apple apple apple apple banana” and “Apple banana banana banana banana”
 both contain the same two distinct terms. Their Jaccard similarity is 100%.
-Frequency differences remain visible in the evidence. Word order has no effect
-on these vocabulary scores.
+Their [cosine similarity](cosine-similarity.md) is 47.06% because the two
+terms occur in different proportions. Word order has no effect on these scores.
 
-## Availability
+## Availability of Jaccard and coverage
 
 Each score exposes `value`, `percentage`, `available` and `reason`. Keep the
 unrounded fraction internally. Round the percentage only for display.
@@ -46,7 +46,7 @@ unrounded fraction internally. Round the percentage only for display.
 | Only the second set is empty | N/A | `no_vocabulary_second` |
 | Both sets are empty | N/A | `no_vocabulary_both` |
 
-All three scores in a view are unavailable when either set is empty. Counts
+Jaccard, both coverage scores and cosine are unavailable if either set is empty. Counts
 and exclusive evidence remain available. A diagonal with empty vocabulary uses
 `no_vocabulary_both`. Use `score.value is None` to distinguish missing input
 from a genuine zero. Short nonempty inputs retain their existing warnings.
