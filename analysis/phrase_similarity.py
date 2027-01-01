@@ -13,6 +13,7 @@ from .ngrams import DiscoveryConfig, Key, View
 from .phrase_discovery import RunDiscovery
 from .similarity_evidence import Group, frequency_difference
 from .similarity_scores import SimilarityScore
+from .similarity_timing import stage
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,7 +196,8 @@ class PhraseScorer:
     def _vector(self, index: NGramIndex) -> PhraseVector:
         key = id(index)
         if key not in self._vectors:
-            self._vectors[key] = PhraseVector.build(index)
+            with stage("PhraseVec"):
+                self._vectors[key] = PhraseVector.build(index)
         return self._vectors[key]
 
     def _score(self, i: int, j: int, n: int, view: View) -> PhraseComparison:
