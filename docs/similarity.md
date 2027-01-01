@@ -1,6 +1,6 @@
 # Similarity reports
 
-Phase 6A compares the two existing [vocabulary views](vocabulary-statistics.md).
+The similarity report compares the two existing [vocabulary views](vocabulary-statistics.md).
 It produces scores, evidence and matrices for one [statistics report](statistics.md).
 User labels, names, notes and display filters have no influence on the calculation.
 An overlap score alone cannot establish shared meaning, quality or authorship.
@@ -44,12 +44,12 @@ Texts 1 and 3 share only “chase” out of five distinct wording terms, giving
   n(n − 1)/2 items in ascending index order. Six inputs produce 15 comparisons.
   Each item has `positions.first`, `positions.second`, `wording` and `content`.
 - Use zero-based indices. `report.pair(1, 0)` reorients the existing comparison,
-  including vocabulary evidence, coverage denominators and missing-input reasons.
+  including vocabulary evidence, signed differences, coverage and missing-input reasons.
   Pair lookup rejects equal indices, negative indices, booleans and out-of-range indices.
 - Duplicate statistics objects share their vocabulary lookups. They keep separate
   matrix rows and columns. Each pair uses the same calculations regardless of labels.
-- `report.metadata.similarity_version` identifies the scoring policy, initially
-  1.0.0. `report.metadata.statistics` retains the statistics settings and preprocessing
+- `report.metadata.similarity_version` identifies the scoring policy. Phase 6B uses
+  1.1.0. `report.metadata.statistics` retains the statistics settings and preprocessing
   versions. Store metadata separately from future presentation preferences.
 
 ## Matrix selection
@@ -60,6 +60,8 @@ Texts 1 and 3 share only “chase” out of five distinct wording terms, giving
 | `content_jaccard` | Distinct content intersection divided by pair union |
 | `wording_coverage` | Fraction of i's wording terms also present in j |
 | `content_coverage` | Fraction of i's content terms also present in j |
+| `wording_cosine` | Cosine of the raw wording counts |
+| `content_cosine` | Cosine of the raw content counts |
 
 `matrix.cell(i, j)` returns a score with its availability reason. `matrix.values`
 contains fractions and `matrix.percentages` contains percentages. Both are tuples
@@ -68,12 +70,15 @@ and unavailable for empty views. A matrix reads stored comparisons. It never
 recomputes intersections. Scores for the two views remain separate.
 
 See [vocabulary similarity](vocabulary-similarity.md) for worked examples,
-directional coverage, evidence and the missing-vocabulary policy.
+directional coverage, evidence and the missing-vocabulary policy. See
+[cosine and frequency comparisons](cosine-similarity.md) for the effects of
+repetition and how to find the largest differences between texts.
 
 ## Verification
 
 `calculate_similarity(statistics, check=True)` verifies input lookups, metadata,
-pair ordering, counts, fractions, availability and matrix orientation. For an
+pair ordering, counts, vector magnitudes, dot products, scores, availability
+and matrix orientation. For an
 existing result use `check_similarity(statistics, report)` from
 `analysis.similarity_consistency` with the exact source statistics. A mismatch
 raises `SimilarityConsistencyError`. This optional check validates shared object
@@ -83,4 +88,4 @@ to verify the underlying text processing.
 Run `python -m unittest discover -s tests` in the project virtual environment.
 The tests include fixed examples, generated multisets with a fixed seed,
 deliberate report corruption and integration with the installed English model.
-Frequency-weighted and phrase similarity calculations belong to later phases.
+Phrase similarity belongs to a later phase.
