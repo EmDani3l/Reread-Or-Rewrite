@@ -1,9 +1,10 @@
-"""Filter and rank the full vocabulary union without changing a pair's scores."""
+"""Filter and rank the full term or phrase union without changing a pair's scores."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from heapq import nsmallest
 from math import isclose, isfinite
+from typing import TypeVar
 
 from .cosine import CosineSummary
 from .measures import FrequencyUnit
@@ -24,7 +25,7 @@ class FrequencyQuery:
 
     def __post_init__(self) -> None:
         if self.group not in ("all", "shared", "first_only", "second_only"):
-            raise ValueError("Unknown vocabulary group.")
+            raise ValueError("Unknown frequency group.")
         if self.direction not in ("any", "first", "second", "equal"):
             raise ValueError("Unknown frequency direction.")
         if self.unit != "raw" and (type(self.unit) is not int or self.unit not in (10, 25)):
@@ -44,18 +45,22 @@ class FrequencyQuery:
             raise ValueError("Contribution threshold must be in percentage points from 0 to 100.")
 
 
-def _keys(a: VocabularyIndex, b: VocabularyIndex, group: str) -> Iterator[str]:
+_K = TypeVar("_K", str, tuple[str, ...])
+_V = TypeVar("_V")
+
+
+def _keys(a: Mapping[_K, _V], b: Mapping[_K, _V], group: str) -> Iterator[_K]:
     if group in ("shared", "all"):
-        left, right = a.entries, b.entries
+        left, right = a, b
         if group == "shared" and len(left) > len(right):
             left, right = right, left
         for key in left:
             if group == "all" or key in right:
                 yield key
     if group == "first_only":
-        yield from (key for key in a.entries if key not in b.entries)
+        yield from (key for key in a if key not in b)
     if group in ("second_only", "all"):
-        yield from (key for key in b.entries if key not in a.entries)
+        yield from (key for key in b if key not in a)
 
 
 def _meets(value: float | None, minimum: float | None) -> bool:
@@ -85,16 +90,15 @@ def _order(sort: str, x: int, y: int, delta: float | None,
     return abs(delta) if sort == "smallest" else -abs(delta)
 
 
-def frequency_page(a: VocabularyIndex, b: VocabularyIndex, summary: CosineSummary,
-                   query: FrequencyQuery) -> tuple[EvidenceRow, ...]:
-    """Read stored counts. Only rows on the requested page need source evidence."""
-    size_a, size_b = len(a.source.words), len(b.source.words)
-
-    def candidates() -> Iterator[tuple[bool, float, str, str]]:
+def frequency_keys(a: Mapping[_K, _V], b: Mapping[_K, _V], size_a: int, size_b: int,
+                   count: Callable[[_V], int], summary: CosineSummary,
+                   query: FrequencyQuery) -> tuple[_K, ...]:
+    """Select only the requested keys before building either kind of evidence."""
+    def candidates() -> Iterator[tuple[bool, float, tuple[str, ...], _K]]:
         for key in _keys(a, b, query.group):
-            left, right = a.entries.get(key), b.entries.get(key)
-            x = left.frequency if left else 0
-            y = right.frequency if right else 0
+            left, right = a.get(key), b.get(key)
+            x = count(left) if left is not None else 0
+            y = count(right) if right is not None else 0
             if x + y < query.min_combined:
                 continue
             delta = frequency_difference(x, y, size_a, size_b, query.unit)
@@ -110,7 +114,15 @@ def frequency_page(a: VocabularyIndex, b: VocabularyIndex, summary: CosineSummar
                     summary.points(x * y), query.min_contribution):
                 continue
             rank = _order(query.sort, x, y, delta, summary.score.available)
-            yield rank is None, rank or 0, key.casefold(), key
+            folded = (key.casefold(),) if isinstance(key, str) else tuple(k.casefold() for k in key)
+            yield rank is None, rank or 0, folded, key
 
     page = nsmallest(query.offset + query.limit, candidates())
-    return tuple(term_evidence(a, b, key, summary=summary) for _, _, _, key in page[query.offset:])
+    return tuple(key for _, _, _, key in page[query.offset:])
+
+
+def frequency_page(a: VocabularyIndex, b: VocabularyIndex, summary: CosineSummary,
+                   query: FrequencyQuery) -> tuple[EvidenceRow, ...]:
+    keys = frequency_keys(a.entries, b.entries, len(a.source.words), len(b.source.words),
+                          lambda entry: entry.frequency, summary, query)
+    return tuple(term_evidence(a, b, key, summary=summary) for key in keys)
