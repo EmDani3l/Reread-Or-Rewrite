@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from .statistics_version import StatisticsMetadata
 
-SIMILARITY_VERSION = "1.0.0"
+SIMILARITY_VERSION = "1.1.0"
 
 
 @dataclass(frozen=True, slots=True)
