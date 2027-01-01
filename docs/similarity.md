@@ -1,6 +1,7 @@
 # Similarity reports
 
-The similarity report compares the two existing [vocabulary views](vocabulary-statistics.md).
+The similarity report compares [vocabulary](vocabulary-statistics.md) and
+[consecutive word sequences](phrase-similarity.md).
 It produces scores, evidence and matrices for one [statistics report](statistics.md).
 User labels, names, notes and display filters have no influence on the calculation.
 An overlap score alone cannot establish shared meaning, quality or authorship.
@@ -42,17 +43,17 @@ Texts 1 and 3 share only “chase” out of five distinct wording terms, giving
   Preparation and the English model run before this step.
 - `report.passage_count` includes duplicate positions. The `pairs` tuple has
   n(n − 1)/2 items in ascending index order. Six inputs produce 15 comparisons.
-  Each item has `positions.first`, `positions.second`, `wording` and `content`.
+  Each item has `positions.first`, `positions.second`, `wording`, `content` and `phrases`.
 - Use zero-based indices. `report.pair(1, 0)` reorients the existing comparison,
-  including vocabulary evidence, signed differences, coverage and missing-input reasons.
+  including vocabulary and phrase evidence, signed differences, coverage and missing-input reasons.
   Pair lookup rejects equal indices, negative indices, booleans and out-of-range indices.
 - Duplicate statistics objects share their vocabulary lookups. They keep separate
   matrix rows and columns. Each pair uses the same calculations regardless of labels.
-- `report.metadata.similarity_version` identifies the scoring policy. Phase 6B uses
-  1.1.0. `report.metadata.statistics` retains the statistics settings and preprocessing
+- `report.metadata.similarity_version` identifies the scoring policy. Phase 6C uses
+  1.2.0. `report.metadata.statistics` retains the statistics settings and preprocessing
   versions. Store metadata separately from future presentation preferences.
 
-## Matrix selection
+## Vocabulary matrix selection
 
 | Metric | Cell at row i and column j |
 | --- | --- |
@@ -74,12 +75,24 @@ directional coverage, evidence and the missing-vocabulary policy. See
 [cosine and frequency comparisons](cosine-similarity.md) for the effects of
 repetition and how to find the largest differences between texts.
 
+## Phrase comparisons
+
+Select a length with `pair.phrases.at(2)` for wording or
+`pair.phrases.at(2, "normalised")` for normalised bigrams. In the example
+above, texts 1 and 2 share “cats chase” out of three distinct bigrams.
+Their bigram Jaccard score is 33.33%. Their trigrams have no overlap.
+Four-word sequences are unavailable in both texts.
+
+Use `report.phrase_matrix(2, view="wording", metric="jaccard")` for all
+positions. Each configured length has separate Jaccard, cosine and
+directional coverage matrices in both views. See [phrase similarity](phrase-similarity.md)
+for eligible sequences, per-pair frequencies and highlighting.
+
 ## Verification
 
 `calculate_similarity(statistics, check=True)` verifies input lookups, metadata,
 pair ordering, counts, vector magnitudes, dot products, scores, availability
-and matrix orientation. For an
-existing result use `check_similarity(statistics, report)` from
+and matrix orientation. For an existing result use `check_similarity(statistics, report)` from
 `analysis.similarity_consistency` with the exact source statistics. A mismatch
 raises `SimilarityConsistencyError`. This optional check validates shared object
 references in memory. Use the earlier [statistics checks](statistics-consistency.md)
@@ -88,4 +101,3 @@ to verify the underlying text processing.
 Run `python -m unittest discover -s tests` in the project virtual environment.
 The tests include fixed examples, generated multisets with a fixed seed,
 deliberate report corruption and integration with the installed English model.
-Phrase similarity belongs to a later phase.
