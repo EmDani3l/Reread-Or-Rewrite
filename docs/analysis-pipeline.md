@@ -1,6 +1,6 @@
 # Comparing passages in Python
 
-Use `analysis.pipeline.compare` to run [preprocessing](preprocessing.md),
+Use `analysis.pipeline.compare` or `analysis.pipeline.safe_compare` to run [preprocessing](preprocessing.md),
 [statistics](statistics.md) and [similarity](similarity.md) in order.
 The engine accepts the original texts in display order. The caller keeps names,
 user-supplied categories, account details and run identifiers separate.
@@ -23,8 +23,8 @@ if result is not None:
     print(result.analysis_version)
 ```
 
-Each call returns an immutable `AnalysisOutcome` for a completed comparison or
-a validation failure. Its flags are `is_successful`, `has_errors` and `has_warnings`.
+Both entry points use the same pipeline and immutable `AnalysisOutcome`.
+Use `is_successful`, `has_errors` and `has_warnings` to inspect the outcome.
 A blocking error leaves `result` as `None` and prevents scoring. Warnings can
 accompany either outcome. For example, two short passages can still be compared.
 Issue positions start at 1 and a run-wide issue has position `None`. Pair
@@ -91,8 +91,77 @@ Validation always runs. Pass `check=True` to run the standard checks within
 each stage and verify that texts, settings, indexes and pairs agree across
 stages. To inspect all evidence separately, use the
 [similarity audit](similarity-consistency.md) on a completed result.
-Unexpected processing or consistency errors propagate to the caller. They
-produce no partial result.
+A failed stage stops the comparison. Later stages do not run, and neither
+entry point returns a partial result.
+
+## Application error handling
+
+Use `compare()` for debugging. It preserves stage exceptions and their causes.
+Use `safe_compare()` for the application. It converts ordinary processing
+exceptions to a structured failure, leaving validation and scoring unchanged.
+
+```python
+from analysis.pipeline import safe_compare
+
+outcome = safe_compare(["Cats chase mice.", "Cats chase birds."])
+if outcome.result is not None:
+    print(outcome.result.pair_count)
+elif outcome.failure is not None:
+    print(outcome.failure.message)
+    if outcome.failure.retryable:
+        print("You can retry this comparison.")
+else:
+    for issue in outcome.errors:
+        print(issue.passage_number, issue.message)
+```
+
+| Outcome | Result | Errors | Warnings | Failure |
+| --- | --- | --- | --- | --- |
+| Completed | Full result | Empty | Allowed | None |
+| Invalid submission | None | Validation issues | Allowed | None |
+| Processing failure | None | Empty | Empty | One `AnalysisFailure` |
+
+`has_errors` covers both unsuccessful outcomes. Use `has_validation_errors`
+and `has_failure` to distinguish them. An unavailable metric can still belong
+to a completed result. A validation issue identifies an input to correct.
+A processing failure identifies an operation that could not finish.
+
+### Failure codes
+
+| Code | Meaning |
+| --- | --- |
+| `validation_failed` | The validator itself failed. |
+| `model_unavailable` | The English model could not be obtained. |
+| `preprocessing_failed` | Preparing the passage or its warnings failed. |
+| `statistics_failed` | Passage or run statistics failed. |
+| `similarity_failed` | Scoring or comparing pairs failed. |
+| `assembly_failed` | Constructing metadata or the final result failed. |
+| `consistency_failed` | A requested consistency check failed. |
+| `temporary_failure` | An explicit transient error or timeout was raised. |
+| `unexpected_failure` | An assertion or unexpected attribute access failed. |
+
+The `stage` identifies the operation. The optional `passage_number` is
+one-based. A missing model affects the whole run. Only `temporary_failure`
+sets `retryable`. This requires `TimeoutError` or `TemporaryAnalysisError`
+in the explicit exception chain. Consistency failures always block retry.
+No retries, deadlines or background jobs are scheduled by the engine.
+
+Keep editable input in the caller and persist only a completed result. For a
+retry, call the function again with the original texts and settings. Each call
+builds fresh passage and comparison data. The loaded English model can be reused.
+Invalid configuration and non-boolean check flags raise for both entry points.
+Process interruptions, memory exhaustion and recursion errors also propagate.
+
+### Diagnostics and privacy
+
+Display `failure.message` to the user. For internal diagnostics,
+`failure.diagnostics()` supplies the code, stage, passage number, exception
+category and analysis version. The engine does not log them automatically.
+The category is selected from a fixed list and can be broader than the original
+type. The failure retains no source text, raw exception, path or traceback.
+Keep strict-mode exceptions and their chained causes private.
+
+## Automated tests
 
 Run `python -m unittest discover -s tests` from the project root with the
 English model installed. The pipeline tests also compare the unified call to
