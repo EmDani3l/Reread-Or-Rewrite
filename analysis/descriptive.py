@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from .failure_context import operation
 from .length_statistics import (
     LengthStatistics, ParagraphStatistics, SentenceStatistics,
     calculate_lengths, calculate_structure,
@@ -132,5 +133,6 @@ def calculate_run_statistics(
         comparison = compare_discoveries(tuple(s.discovery for s in results))
     report = RunStatistics(tuple(results), comparison, metadata)
     if check:
-        check_run_statistics(run, report)
+        with operation("consistency"):
+            check_run_statistics(run, report)
     return report
