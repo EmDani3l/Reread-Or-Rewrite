@@ -7,6 +7,7 @@ from dataclasses import fields
 from math import isclose
 from typing import TYPE_CHECKING
 
+from .failure_context import operation
 from .grammar import ELIGIBLE, FUNCTION, LEXICAL, GrammaticalToken, annotated_tokens, subtype
 from .lexical_diversity import calculate_mattr
 from .measures import distribution, percentage
@@ -396,7 +397,8 @@ def _run(run: ProcessedRun, report: RunStatistics) -> None:
             if id(p) in seen:
                 _require(s is seen[id(p)], "Duplicate passage result was not reused.")
             else:
-                check_passage_statistics(p, s)
+                with operation("consistency", i):
+                    check_passage_statistics(p, s)
                 seen[id(p)] = s
         except StatisticsConsistencyError as exc:
             raise StatisticsConsistencyError(f"Text {i}. {exc}") from exc
