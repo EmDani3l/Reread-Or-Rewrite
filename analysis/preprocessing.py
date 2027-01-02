@@ -8,6 +8,7 @@ from spacy.language import Language
 from spacy.tokens import Doc
 
 from .comparison_terms import build_comparison_terms
+from .failure_context import operation
 from .normalisation import normalise_word
 from .numerical_preprocessing import preprocess_numbers
 from .passage import LinguisticToken, ProcessedPassage, TextSpan, WrittenWord
@@ -66,7 +67,8 @@ def preprocess_structure(passage: ProcessedPassage) -> ProcessedPassage:
         return replace(passage, sentences=(), tokens=(), alignments=())
 
     required, blocked = sentence_rules(passage)
-    nlp = get_nlp()
+    with operation("preprocessing", model=True):
+        nlp = get_nlp()
     doc = nlp.make_doc(text)
     for token in doc:
         if token.idx in required:
