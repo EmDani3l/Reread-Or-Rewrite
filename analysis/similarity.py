@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field, replace
 
 from .descriptive import RunStatistics
+from .failure_context import operation
 from .ngrams import View
 from .pairwise import PassagePair, check_position, passage_pairs
 from .phrase_similarity import PairPhrases, PhraseScorer
@@ -100,5 +101,6 @@ def calculate_similarity(statistics: RunStatistics, *, check: bool = False) -> S
     report = SimilarityReport(tuple(inputs), tuple(results), SimilarityMetadata(metadata))
     if check:
         from .similarity_consistency import check_similarity
-        check_similarity(statistics, report)
+        with operation("consistency"):
+            check_similarity(statistics, report)
     return report
