@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from .consistency import check_consistency
+from .failure_context import operation
 from .passage import ProcessedPassage
 from .run_warnings import completed_passage_warnings
 from .validation import DEFAULT_LIMITS, Issue, ValidationLimits, validate_run
@@ -66,7 +67,8 @@ def prepare_run(
 ) -> ProcessedRun:
     """Prepare each distinct original once. Repeated positions retain their own warnings."""
     submitted = tuple(texts) if isinstance(texts, list) else texts
-    validation = validate_run(submitted, limits)
+    with operation("validation"):
+        validation = validate_run(submitted, limits)
     if not validation.is_valid:
         return ProcessedRun((), validation.errors, validation.warnings, None)
 
@@ -88,7 +90,8 @@ def prepare_run(
                     raise ValueError("Inconsistent preprocessing versions within one run.")
                 versions = current
                 if check:
-                    check_consistency(passage, text)
+                    with operation("consistency", number):
+                        check_consistency(passage, text)
                 cache[text] = passage
             passage = cache[text]
             warnings.extend(completed_passage_warnings(passage, number, limits))
