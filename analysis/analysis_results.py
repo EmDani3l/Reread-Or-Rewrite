@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 
+from .analysis_failures import AnalysisFailure
 from .analysis_version import AnalysisMetadata
 from .descriptive import RunStatistics
 from .run import ProcessedRun
@@ -68,17 +69,23 @@ class AnalysisResult:
 
 @dataclass(frozen=True, slots=True)
 class AnalysisOutcome:
-    """Validation can return issues without constructing any partial analysis."""
+    """Exactly one of a complete result, validation errors or a processing failure."""
 
     result: AnalysisResult | None
     errors: tuple[Issue, ...] = ()
     warnings: tuple[Issue, ...] = ()
+    failure: AnalysisFailure | None = None
 
     def __post_init__(self) -> None:
         for issues in (self.errors, self.warnings):
             if not isinstance(issues, tuple) or not all(isinstance(i, Issue) for i in issues):
                 raise TypeError("Expected an immutable tuple of validation issues.")
-        if self.result is None:
+        if self.failure is not None:
+            if not isinstance(self.failure, AnalysisFailure):
+                raise TypeError("Expected an AnalysisFailure.")
+            if self.result is not None or self.errors or self.warnings:
+                raise ValueError("A processing failure cannot contain results or validation issues.")
+        elif self.result is None:
             if not self.errors:
                 raise ValueError("An unsuccessful comparison needs a blocking error.")
         elif not isinstance(self.result, AnalysisResult):
@@ -92,7 +99,15 @@ class AnalysisOutcome:
 
     @property
     def has_errors(self) -> bool:
+        return self.has_validation_errors or self.failure is not None
+
+    @property
+    def has_validation_errors(self) -> bool:
         return bool(self.errors)
+
+    @property
+    def has_failure(self) -> bool:
+        return self.failure is not None
 
     @property
     def has_warnings(self) -> bool:
